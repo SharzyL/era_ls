@@ -3,6 +3,7 @@ import type { ParsedFile } from "../core/ast.js";
 import type { Range } from "../core/diagnostics.js";
 import { normalizeName } from "../core/text.js";
 import type { NameRow } from "./csv.js";
+import { extractCaseDispatch } from "./dispatch.js";
 
 export interface FuncDef {
   name: string;
@@ -36,12 +37,19 @@ export interface CsvNameDef {
   range: Range;
 }
 
+interface NestedKey {
+  outer: string;
+  inner: string;
+}
+
 interface FileContribution {
   functions: string[]; // normalized names contributed
   defines: string[];
   globals: string[];
   callTargets: string[]; // normalized call-target names contributed
-  csvUses: { family: string; name: string }[]; // CSV-constant subscript uses (normalized)
+  csvUses: NestedKey[]; // CSV-constant subscript uses: (family, name)
+  caseKeys: NestedKey[]; // SELECTCASE dispatch targets: (function, key)
+  callerKeys: NestedKey[]; // dispatch call-site string args: (function, key)
 }
 
 
@@ -58,11 +66,23 @@ export class ProjectIndex {
   private readonly callSites = new Map<string, CallSite[]>();
   // family (upper) -> name (upper) -> subscript use sites, project-wide.
   private readonly csvUses = new Map<string, Map<string, CallSite[]>>();
+  // function (upper) -> dispatch key -> CASE "key" locations, project-wide.
+  private readonly caseDispatch = new Map<string, Map<string, CallSite[]>>();
+  // function (upper) -> dispatch key -> caller string-arg locations.
+  private readonly dispatchCallers = new Map<string, Map<string, CallSite[]>>();
   private readonly contributions = new Map<string, FileContribution>();
 
   addFile(path: string, _kind: "erb" | "erh", parsed: ParsedFile): void {
     this.removeFile(path);
-    const contrib: FileContribution = { functions: [], defines: [], globals: [], callTargets: [], csvUses: [] };
+    const contrib: FileContribution = {
+      functions: [],
+      defines: [],
+      globals: [],
+      callTargets: [],
+      csvUses: [],
+      caseKeys: [],
+      callerKeys: [],
+    };
 
     for (const fn of parsed.functions) {
       const key = normalizeName(fn.name);
@@ -81,6 +101,12 @@ export class ProjectIndex {
         const ckey = normalizeName(call.name);
         pushToMap(this.callSites, ckey, { file: path, range: call.nameRange });
         contrib.callTargets.push(ckey);
+
+        // Dispatch call sites: a literal string arg maps to a callee's CASE.
+        for (const s of call.stringArgs) {
+          pushNested(this.dispatchCallers, ckey, s.value, { file: path, range: s.range });
+          contrib.callerKeys.push({ outer: ckey, inner: s.value });
+        }
       }
 
       // CSV-constant subscript uses: a bare-identifier subscript of a variable
@@ -94,14 +120,16 @@ export class ProjectIndex {
           if (sub.kind !== "var" || sub.subs.length !== 0) continue;
           const nameKey = normalizeName(sub.name);
           if (fn.locals.has(nameKey) || VARIABLE_MAP.has(nameKey)) continue;
-          let byName = this.csvUses.get(famKey);
-          if (!byName) {
-            byName = new Map();
-            this.csvUses.set(famKey, byName);
-          }
-          pushToMap(byName, nameKey, { file: path, range: sub.nameRange });
-          contrib.csvUses.push({ family: famKey, name: nameKey });
+          pushNested(this.csvUses, famKey, nameKey, { file: path, range: sub.nameRange });
+          contrib.csvUses.push({ outer: famKey, inner: nameKey });
         }
+      }
+
+      // SELECTCASE-on-argument dispatch: each CASE "key" is a jump target.
+      const funcKey = normalizeName(fn.name);
+      for (const entry of extractCaseDispatch(fn)) {
+        pushNested(this.caseDispatch, funcKey, entry.key, { file: path, range: entry.keyRange });
+        contrib.caseKeys.push({ outer: funcKey, inner: entry.key });
       }
     }
     for (const d of parsed.defines) {
@@ -140,19 +168,9 @@ export class ProjectIndex {
       if (kept.length === 0) this.callSites.delete(key);
       else this.callSites.set(key, kept);
     }
-    const seenCsv = new Set<string>();
-    for (const { family, name } of contrib.csvUses) {
-      const dedup = `${family}\t${name}`;
-      if (seenCsv.has(dedup)) continue;
-      seenCsv.add(dedup);
-      const byName = this.csvUses.get(family);
-      const sites = byName?.get(name);
-      if (!byName || !sites) continue;
-      const kept = sites.filter((s) => s.file !== path);
-      if (kept.length === 0) byName.delete(name);
-      else byName.set(name, kept);
-      if (byName.size === 0) this.csvUses.delete(family);
-    }
+    removeNested(this.csvUses, contrib.csvUses, path);
+    removeNested(this.caseDispatch, contrib.caseKeys, path);
+    removeNested(this.dispatchCallers, contrib.callerKeys, path);
     this.contributions.delete(path);
   }
 
@@ -205,6 +223,14 @@ export class ProjectIndex {
   csvConstantUses(family: string, name: string): CallSite[] {
     return this.csvUses.get(normalizeName(family))?.get(normalizeName(name)) ?? [];
   }
+  /** `CASE "key"` sites in a function that dispatches on an argument. */
+  caseTargets(func: string, key: string): CallSite[] {
+    return this.caseDispatch.get(normalizeName(func))?.get(key) ?? [];
+  }
+  /** Call sites passing `key` as a literal string argument to `func`. */
+  dispatchCallerSites(func: string, key: string): CallSite[] {
+    return this.dispatchCallers.get(normalizeName(func))?.get(key) ?? [];
+  }
   csvNames(csvBase: string): ReadonlyMap<string, CsvNameDef> | undefined {
     return this.csvFamilies.get(normalizeName(csvBase));
   }
@@ -242,4 +268,31 @@ function pushToMap<T>(map: Map<string, T[]>, key: string, value: T): void {
   const arr = map.get(key);
   if (arr) arr.push(value);
   else map.set(key, [value]);
+}
+
+/** Push a site into a two-level `outer -> inner -> sites` index. */
+function pushNested(map: Map<string, Map<string, CallSite[]>>, outer: string, inner: string, site: CallSite): void {
+  let m = map.get(outer);
+  if (!m) {
+    m = new Map();
+    map.set(outer, m);
+  }
+  pushToMap(m, inner, site);
+}
+
+/** Drop a file's contributed sites from a two-level index. */
+function removeNested(map: Map<string, Map<string, CallSite[]>>, keys: NestedKey[], path: string): void {
+  const seen = new Set<string>();
+  for (const { outer, inner } of keys) {
+    const dedup = `${outer}\t${inner}`;
+    if (seen.has(dedup)) continue;
+    seen.add(dedup);
+    const m = map.get(outer);
+    const sites = m?.get(inner);
+    if (!m || !sites) continue;
+    const kept = sites.filter((s) => s.file !== path);
+    if (kept.length === 0) m.delete(inner);
+    else m.set(inner, kept);
+    if (m.size === 0) map.delete(outer);
+  }
 }

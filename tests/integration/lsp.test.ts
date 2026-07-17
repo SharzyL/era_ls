@@ -10,6 +10,7 @@ const cli = resolve(repo, "dist/cli.js");
 const gameDir = resolve(repo, "tests/fixtures/games/lsp");
 const mainUri = pathToFileURL(resolve(gameDir, "ERB/main.ERB")).toString();
 const helperPath = resolve(gameDir, "ERB/helper.ERB");
+const dispatchUri = pathToFileURL(resolve(gameDir, "ERB/dispatch.ERB")).toString();
 
 /** Minimal LSP client over stdio: Content-Length framing + JSON-RPC. */
 class LspClient {
@@ -215,5 +216,34 @@ describe.skipIf(!existsSync(cli))("era-ls lsp (stdio JSON-RPC)", () => {
     expect(Array.isArray(result.data)).toBe(true);
     expect(result.data.length).toBeGreaterThan(0);
     expect(result.data.length % 5).toBe(0);
+  });
+
+  it("jumps from a dispatch call string to the CASE branch, and back to callers", async () => {
+    client.notify("textDocument/didOpen", {
+      textDocument: {
+        uri: dispatchUri,
+        languageId: "era",
+        version: 1,
+        text: '@KIND(ARGS)\r\n#FUNCTION\r\nSELECTCASE ARGS\r\nCASE "alpha"\r\nRETURNF 1\r\nCASE "beta"\r\nRETURNF 2\r\nENDSELECT\r\n\r\n@CALLER\r\nX = KIND("alpha")\r\n',
+      },
+    });
+    await client.waitFor((m) => m.method === "textDocument/publishDiagnostics" && m.params.uri === dispatchUri);
+
+    // gd on "alpha" in KIND("alpha") (line 10) -> CASE "alpha" (line 3)
+    const defs = await client.request("textDocument/definition", {
+      textDocument: { uri: dispatchUri },
+      position: { line: 10, character: 11 },
+    });
+    expect(defs).toHaveLength(1);
+    expect(defs[0].range.start.line).toBe(3);
+
+    // references on the CASE "alpha" key (line 3) -> the caller
+    const refs = await client.request("textDocument/references", {
+      textDocument: { uri: dispatchUri },
+      position: { line: 3, character: 6 },
+      context: { includeDeclaration: false },
+    });
+    expect(refs.length).toBe(1);
+    expect(refs[0].range.start.line).toBe(10);
   });
 });

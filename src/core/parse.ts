@@ -494,12 +494,13 @@ function collectStmtRefs(node: StmtLine, func: FuncSym): void {
   switch (args.kind) {
     case "call": {
       if (args.target.length > 0) {
-        const ref = {
+        const ref: CallRef = {
           name: args.target,
           nameRange: args.targetRange,
           via: cmdName,
           tolerant: cmdName.startsWith("TRY"),
           dynamic: false,
+          stringArgs: stringArgsOf(args.args),
         };
         if (GOTO_COMMANDS.test(cmdName)) func.gotos.push(ref);
         else func.calls.push(ref);
@@ -516,6 +517,7 @@ function collectStmtRefs(node: StmtLine, func: FuncSym): void {
           via: cmdName,
           tolerant: cmdName.startsWith("TRY"),
           dynamic: false,
+          stringArgs: stringArgsOf(args.args),
         };
         if (GOTO_COMMANDS.test(cmdName)) func.gotos.push(ref);
         else func.calls.push(ref);
@@ -548,6 +550,13 @@ function collectStmtRefs(node: StmtLine, func: FuncSym): void {
   }
 }
 
+/** Direct string-literal arguments of a call (for SELECTCASE-dispatch jumps). */
+function stringArgsOf(args: (Expr | null)[]): { value: string; range: Range }[] {
+  const out: { value: string; range: Range }[] = [];
+  for (const a of args) if (a?.kind === "str") out.push({ value: a.value, range: a.range });
+  return out;
+}
+
 /** If the FORM target is pure literal text (no interpolation), return it. */
 function formLiteralText(form: FormExpr): string | null {
   let out = "";
@@ -571,7 +580,14 @@ function collectExprRefs(expr: Expr, func: FuncSym): void {
       break;
     }
     case "funcall": {
-      func.calls.push({ name: expr.name, nameRange: expr.nameRange, via: "expr", tolerant: false, dynamic: false });
+      func.calls.push({
+        name: expr.name,
+        nameRange: expr.nameRange,
+        via: "expr",
+        tolerant: false,
+        dynamic: false,
+        stringArgs: stringArgsOf(expr.args),
+      });
       for (const a of expr.args) if (a) collectExprRefs(a, func);
       break;
     }

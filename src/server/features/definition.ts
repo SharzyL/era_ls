@@ -33,6 +33,13 @@ export function findDefinition(
       if (rangeContains(call.nameRange, pos)) {
         return index.functionDefs(call.name).map((d) => ({ file: d.file, range: d.nameRange }));
       }
+      // On a string-literal argument: jump to the callee's `CASE "arg"` branch
+      // if that function dispatches on the argument with a SELECTCASE.
+      for (const s of call.stringArgs) {
+        if (rangeContains(s.range, pos)) {
+          return index.caseTargets(call.name, s.value).map((t) => ({ file: t.file, range: t.range }));
+        }
+      }
     }
     for (const g of fn.gotos) {
       if (rangeContains(g.nameRange, pos)) {

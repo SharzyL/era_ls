@@ -291,6 +291,8 @@ export interface CallRef {
   tolerant: boolean;
   /** FORM variants (dynamic name) — never resolvable statically. */
   dynamic: boolean;
+  /** Direct string-literal arguments (for SELECTCASE-dispatch navigation). */
+  stringArgs: { value: string; range: Range }[];
 }
 
 export interface GotoRef {

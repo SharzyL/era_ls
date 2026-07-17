@@ -2,6 +2,7 @@ import type { FuncSym, ParsedFile } from "../../core/ast.js";
 import type { Position, Range } from "../../core/diagnostics.js";
 import { normalizeName, rangeContains } from "../../core/text.js";
 import type { ProjectIndex } from "../../project/index.js";
+import { extractCaseDispatch } from "../../project/dispatch.js";
 import type { DefContext, DefLocation } from "./definition.js";
 
 export type SymbolKind = "function" | "label" | "local" | "csvConstant";
@@ -80,8 +81,28 @@ export function findReferences(
   includeDeclaration: boolean,
 ): DefLocation[] {
   const occ = findOccurrences(parsed, index, pos, ctx);
-  if (!occ) return [];
-  return includeDeclaration ? [...occ.references, ...occ.declarations] : occ.references;
+  if (occ) return includeDeclaration ? [...occ.references, ...occ.declarations] : occ.references;
+
+  // On a SELECTCASE dispatch key: find every caller passing that string.
+  const hit = dispatchCaseUnderCursor(parsed, pos);
+  if (hit) {
+    const callers = index.dispatchCallerSites(hit.func, hit.key).map((s) => ({ file: s.file, range: s.range }));
+    return includeDeclaration ? [...callers, { file: ctx.path, range: hit.range }] : callers;
+  }
+  return [];
+}
+
+/** The dispatch CASE key under the cursor, and the function that owns it. */
+function dispatchCaseUnderCursor(
+  parsed: ParsedFile,
+  pos: Position,
+): { func: string; key: string; range: Range } | null {
+  for (const fn of parsed.functions) {
+    for (const entry of extractCaseDispatch(fn)) {
+      if (rangeContains(entry.keyRange, pos)) return { func: fn.name, key: entry.key, range: entry.keyRange };
+    }
+  }
+  return null;
 }
 
 function funcOcc(index: ProjectIndex, name: string, hitRange: Range): Occurrences {
