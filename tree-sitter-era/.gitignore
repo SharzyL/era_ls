@@ -1,0 +1,7 @@
+# tree-sitter build artifacts
+/build/
+/node_modules/
+*.wasm
+*.o
+*.so
+/log.html

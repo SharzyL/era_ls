@@ -1,0 +1,20 @@
+{
+  "name": "tree-sitter-era",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tree-sitter grammar for ERA (Emuera Basic)",
+  "license": "MIT",
+  "main": "bindings/node",
+  "files": [
+    "grammar.js",
+    "queries/*.scm",
+    "src/**/*.c",
+    "src/**/*.h",
+    "tree-sitter.json"
+  ],
+  "scripts": {
+    "gen-data": "node scripts/gen-grammar-data.mts",
+    "gen-queries": "node scripts/gen-queries.mts",
+    "gen": "node scripts/gen-grammar-data.mts && node scripts/gen-queries.mts"
+  }
+}

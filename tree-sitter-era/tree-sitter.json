@@ -1,0 +1,31 @@
+{
+  "$schema": "https://tree-sitter.github.io/tree-sitter/assets/schemas/config.schema.json",
+  "grammars": [
+    {
+      "name": "era",
+      "camelcase": "Era",
+      "scope": "source.era",
+      "file-types": ["erb", "erh", "ERB", "ERH"],
+      "highlights": ["queries/highlights.scm"],
+      "injections": []
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Tree-sitter grammar for ERA (Emuera Basic), the eramaker/Emuera scripting language",
+    "authors": [{ "name": "era_ls" }],
+    "links": {
+      "repository": "https://github.com/SharzyL/era_ls"
+    }
+  },
+  "bindings": {
+    "c": false,
+    "go": false,
+    "node": false,
+    "python": false,
+    "rust": false,
+    "swift": false,
+    "kotlin": false
+  }
+}

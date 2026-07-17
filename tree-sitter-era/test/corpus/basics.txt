@@ -1,0 +1,340 @@
+==================
+function with params
+==================
+@FOO, ARG, ARGS:1
+	RETURN 1
+---
+
+(source_file
+  (function
+    (function_header
+      (identifier)
+      (parameter
+        (variable
+          (identifier)))
+      (parameter
+        (variable
+          (identifier)
+          (subscript
+            (number)))))
+    (command_stmt
+      (identifier)
+      (arguments
+        (number)))))
+
+==================
+directives and label
+==================
+@F
+	#DIM DYNAMIC LOCAL, 10
+	#DIMS NAME
+	$TOP
+	GOTO TOP
+---
+
+(source_file
+  (function
+    (function_header
+      (identifier))
+    (directive
+      (directive_name)
+      (dim_keyword
+        (keyword))
+      (identifier)
+      (arguments
+        (number)))
+    (directive
+      (directive_name)
+      (identifier))
+    (label
+      (identifier))
+    (command_stmt
+      (command)
+      (call_target
+        (identifier)))))
+
+==================
+assignment and compound
+==================
+@F
+	X = 1 + 2 * 3
+	X += RAND(10)
+	CFLAG:優先順位 = 5
+---
+
+(source_file
+  (function
+    (function_header
+      (identifier))
+    (assignment
+      (variable
+        (identifier))
+      (assign_operator)
+      (form_string
+        (form_text)))
+    (assignment
+      (variable
+        (identifier))
+      (assign_operator)
+      (arguments
+        (funcall
+          (identifier)
+          (arguments
+            (number)))))
+    (assignment
+      (variable
+        (identifier)
+        (subscript
+          (subscript_name)))
+      (assign_operator)
+      (form_string
+        (form_text)))))
+
+==================
+print family
+==================
+@F
+	PRINTL hello world
+	PRINTFORM a;b%X%c
+	PRINTV A, B, C
+---
+
+(source_file
+  (function
+    (function_header
+      (identifier))
+    (command_stmt
+      (command)
+      (raw_text))
+    (command_stmt
+      (command)
+      (form_string
+        (form_text)
+        (percent_interp
+          (variable
+            (identifier)))
+        (form_text)))
+    (command_stmt
+      (identifier)
+      (arguments
+        (variable
+          (identifier))
+        (variable
+          (identifier))
+        (variable
+          (identifier))))))
+
+==================
+call and callform
+==================
+@F
+	CALL HELPER, 1
+	CALLFORM EVENT_K{X}_%RESULTS%
+---
+
+(source_file
+  (function
+    (function_header
+      (identifier))
+    (command_stmt
+      (command)
+      (call_target
+        (identifier))
+      (arguments
+        (number)))
+    (command_stmt
+      (command)
+      (form_string
+        (form_text)
+        (brace_interp
+          (variable
+            (identifier)))
+        (form_text)
+        (percent_interp
+          (variable
+            (identifier)))))))
+
+==================
+if / elseif / else
+==================
+@F
+	IF X > 0
+		PRINTL a
+	ELSEIF X < 0
+		PRINTL b
+	ELSE
+		PRINTL c
+	ENDIF
+---
+
+(source_file
+  (function
+    (function_header
+      (identifier))
+    (if_block
+      (if_clause
+        (control_keyword)
+        (binary_expr
+          (variable
+            (identifier))
+          (operator)
+          (number))
+        (command_stmt
+          (command)
+          (raw_text)))
+      (elseif_clause
+        (control_keyword)
+        (binary_expr
+          (variable
+            (identifier))
+          (operator)
+          (number))
+        (command_stmt
+          (command)
+          (raw_text)))
+      (else_clause
+        (control_keyword)
+        (command_stmt
+          (command)
+          (raw_text)))
+      (control_keyword))))
+
+==================
+selectcase
+==================
+@F
+	SELECTCASE Y
+	CASE 1, 2 TO 5, IS >= 10
+		BREAK
+	CASEELSE
+		WAIT
+	ENDSELECT
+---
+
+(source_file
+  (function
+    (function_header
+      (identifier))
+    (selectcase_block
+      (control_keyword)
+      (variable
+        (identifier))
+      (case_clause
+        (control_keyword)
+        (case_conditions
+          (case_condition
+            (number))
+          (case_condition
+            (number)
+            (control_keyword)
+            (number))
+          (case_condition
+            (control_keyword)
+            (operator)
+            (number)))
+        (command_stmt
+          (identifier)))
+      (caseelse_clause
+        (control_keyword)
+        (command_stmt
+          (identifier)))
+      (control_keyword))))
+
+==================
+loops
+==================
+@F
+	REPEAT 5
+	REND
+	FOR X, 0, 10
+	NEXT
+	WHILE X
+	WEND
+---
+
+(source_file
+  (function
+    (function_header
+      (identifier))
+    (repeat_block
+      (control_keyword)
+      (number)
+      (control_keyword))
+    (for_block
+      (control_keyword)
+      (arguments
+        (variable
+          (identifier))
+        (number)
+        (number))
+      (control_keyword))
+    (while_block
+      (control_keyword)
+      (variable
+        (identifier))
+      (control_keyword))))
+
+==================
+form literal with interpolation and conditional
+==================
+@F
+	X = @"[%RESULTS%]"
+	LOCALS = \@ X >= 5 ? big # %CALLNAME:X% \@ end
+---
+
+(source_file
+  (function
+    (function_header
+      (identifier))
+    (assignment
+      (variable
+        (identifier))
+      (assign_operator)
+      (form_string
+        (form_text)
+        (percent_interp
+          (variable
+            (identifier)))
+        (form_text)))
+    (assignment
+      (variable
+        (identifier))
+      (assign_operator)
+      (form_string
+        (yenat
+          (binary_expr
+            (variable
+              (identifier))
+            (operator)
+            (number))
+          (form_text)
+          (percent_interp
+            (variable
+              (identifier)
+              (subscript
+                (subscript_name)))))
+        (form_text)))))
+
+==================
+comments including markers
+==================
+@F
+	X = 1 ; trailing comment
+	;! ; not-a-comment marker handling
+	PRINTL done
+---
+
+(source_file
+  (function
+    (function_header
+      (identifier))
+    (assignment
+      (variable
+        (identifier))
+      (assign_operator)
+      (form_string
+        (form_text)))
+    (comment)
+    (command_stmt
+      (command)
+      (raw_text))))
