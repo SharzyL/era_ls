@@ -65,6 +65,8 @@ export const DIAG = {
   unknownCsvName: ["ERA202", "error"],
   unknownGotoLabel: ["ERA203", "error"],
   unknownIdentifier: ["ERA204", "warning"],
+  unusedFunction: ["ERA205", "hint"],
+  unusedDispatchCase: ["ERA206", "hint"],
 } as const satisfies Record<string, readonly [string, Severity]>;
 
 export type DiagName = keyof typeof DIAG;

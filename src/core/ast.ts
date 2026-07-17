@@ -293,6 +293,12 @@ export interface CallRef {
   dynamic: boolean;
   /** Direct string-literal arguments (for SELECTCASE-dispatch navigation). */
   stringArgs: { value: string; range: Range }[];
+  /**
+   * Every argument is a literal (string/number) — so the argument set is
+   * fully enumerable. False when any argument is a variable/expression, which
+   * makes value-based dispatch analysis of the callee unprovable.
+   */
+  argsAllLiteral: boolean;
 }
 
 export interface GotoRef {
@@ -321,6 +327,12 @@ export interface FuncSym {
   calls: CallRef[];
   gotos: GotoRef[];
   varRefs: VarRef[];
+  /**
+   * Static prefixes of dynamic CALL/JUMP-FORM targets, e.g. `COM_ABLE` from
+   * `TRYCALLFORM COM_ABLE{LCOUNT}`. Any `@COM_ABLE*` function is reachable
+   * through such a site, so these mark whole families as possibly-called.
+   */
+  dynamicCallPrefixes: string[];
   /** Physical line range [startLine, endLine] inclusive. */
   startLine: number;
   endLine: number;

@@ -37,6 +37,8 @@ export class Workspace {
   readonly index = new ProjectIndex();
   private readonly open = new Map<string, { text: string; parsed: ParsedFile; kind: Kind }>();
   root: string | undefined;
+  /** Opt-in "unused" lints; enabled via `initializationOptions.unusedChecks`. */
+  unusedChecks = false;
 
   /** Scan a game directory and index every ERB/ERH/CSV file from disk. */
   loadFromDisk(root: string): void {
@@ -96,6 +98,6 @@ export class Workspace {
 
   /** File-local syntax diagnostics plus cross-file analysis. */
   diagnostics(path: string, parsed: ParsedFile): Diagnostic[] {
-    return [...parsed.diagnostics, ...analyzeFile(parsed, this.index, { path })];
+    return [...parsed.diagnostics, ...analyzeFile(parsed, this.index, { path }, { unused: this.unusedChecks })];
   }
 }

@@ -316,6 +316,7 @@ function newFuncSym(
     calls: [],
     gotos: [],
     varRefs: [],
+    dynamicCallPrefixes: [],
     startLine: decl.line,
     endLine: decl.line,
   };
@@ -501,6 +502,7 @@ function collectStmtRefs(node: StmtLine, func: FuncSym): void {
           tolerant: cmdName.startsWith("TRY"),
           dynamic: false,
           stringArgs: stringArgsOf(args.args),
+          argsAllLiteral: argsAllLiteral(args.args),
         };
         if (GOTO_COMMANDS.test(cmdName)) func.gotos.push(ref);
         else func.calls.push(ref);
@@ -518,10 +520,17 @@ function collectStmtRefs(node: StmtLine, func: FuncSym): void {
           tolerant: cmdName.startsWith("TRY"),
           dynamic: false,
           stringArgs: stringArgsOf(args.args),
+          argsAllLiteral: argsAllLiteral(args.args),
         };
         if (GOTO_COMMANDS.test(cmdName)) func.gotos.push(ref);
         else func.calls.push(ref);
       } else {
+        // Dynamic CALL/JUMP target: record its static prefix so the callee
+        // family is treated as reachable (GOTO targets are labels, not funcs).
+        if (!GOTO_COMMANDS.test(cmdName)) {
+          const prefix = formLeadingText(args.target);
+          if (prefix) func.dynamicCallPrefixes.push(prefix);
+        }
         collectFormRefs(args.target, func);
       }
       for (const a of args.args) if (a) collectExprRefs(a, func);
@@ -557,6 +566,11 @@ function stringArgsOf(args: (Expr | null)[]): { value: string; range: Range }[] 
   return out;
 }
 
+/** True when every argument is a literal (string/number) — fully enumerable. */
+function argsAllLiteral(args: (Expr | null)[]): boolean {
+  return args.every((a) => a !== null && (a.kind === "str" || a.kind === "num"));
+}
+
 /** If the FORM target is pure literal text (no interpolation), return it. */
 function formLiteralText(form: FormExpr): string | null {
   let out = "";
@@ -565,6 +579,12 @@ function formLiteralText(form: FormExpr): string | null {
     out += p.text;
   }
   return out.trim();
+}
+
+/** The literal text before the first interpolation of a FORM target, if any. */
+function formLeadingText(form: FormExpr): string {
+  const first = form.parts[0];
+  return first?.kind === "text" ? first.text.trim() : "";
 }
 
 function collectExprRefs(expr: Expr, func: FuncSym): void {
@@ -587,6 +607,7 @@ function collectExprRefs(expr: Expr, func: FuncSym): void {
         tolerant: false,
         dynamic: false,
         stringArgs: stringArgsOf(expr.args),
+        argsAllLiteral: argsAllLiteral(expr.args),
       });
       for (const a of expr.args) if (a) collectExprRefs(a, func);
       break;

@@ -50,6 +50,8 @@ interface FileContribution {
   csvUses: NestedKey[]; // CSV-constant subscript uses: (family, name)
   caseKeys: NestedKey[]; // SELECTCASE dispatch targets: (function, key)
   callerKeys: NestedKey[]; // dispatch call-site string args: (function, key)
+  dynamicPrefixes: string[]; // static prefixes of dynamic CALL/JUMP-FORM targets
+  opaqueCallees: string[]; // callees invoked with a non-literal argument (one per site)
 }
 
 
@@ -70,6 +72,11 @@ export class ProjectIndex {
   private readonly caseDispatch = new Map<string, Map<string, CallSite[]>>();
   // function (upper) -> dispatch key -> caller string-arg locations.
   private readonly dispatchCallers = new Map<string, Map<string, CallSite[]>>();
+  // Static prefixes of dynamic CALL/JUMP-FORM targets -> refcount (for family
+  // reachability: `TRYCALLFORM COM_ABLE{n}` makes every @COM_ABLE* reachable).
+  private readonly dynamicPrefixes = new Map<string, number>();
+  // Function (upper) -> count of call sites passing a non-literal argument.
+  private readonly opaqueCallers = new Map<string, number>();
   private readonly contributions = new Map<string, FileContribution>();
 
   addFile(path: string, _kind: "erb" | "erh", parsed: ParsedFile): void {
@@ -82,6 +89,8 @@ export class ProjectIndex {
       csvUses: [],
       caseKeys: [],
       callerKeys: [],
+      dynamicPrefixes: [],
+      opaqueCallees: [],
     };
 
     for (const fn of parsed.functions) {
@@ -107,6 +116,19 @@ export class ProjectIndex {
           pushNested(this.dispatchCallers, ckey, s.value, { file: path, range: s.range });
           contrib.callerKeys.push({ outer: ckey, inner: s.value });
         }
+        // A caller passing a non-literal arg makes the callee's dispatch keys
+        // unenumerable, so unused-CASE analysis of it must be suppressed.
+        if (!call.argsAllLiteral) {
+          incCount(this.opaqueCallers, ckey);
+          contrib.opaqueCallees.push(ckey);
+        }
+      }
+
+      // Dynamic CALL/JUMP-FORM prefixes: mark reachable callee families.
+      for (const prefix of fn.dynamicCallPrefixes) {
+        const pkey = normalizeName(prefix);
+        incCount(this.dynamicPrefixes, pkey);
+        contrib.dynamicPrefixes.push(pkey);
       }
 
       // CSV-constant subscript uses: a bare-identifier subscript of a variable
@@ -171,6 +193,8 @@ export class ProjectIndex {
     removeNested(this.csvUses, contrib.csvUses, path);
     removeNested(this.caseDispatch, contrib.caseKeys, path);
     removeNested(this.dispatchCallers, contrib.callerKeys, path);
+    for (const p of contrib.dynamicPrefixes) decCount(this.dynamicPrefixes, p);
+    for (const c of contrib.opaqueCallees) decCount(this.opaqueCallers, c);
     this.contributions.delete(path);
   }
 
@@ -231,6 +255,22 @@ export class ProjectIndex {
   dispatchCallerSites(func: string, key: string): CallSite[] {
     return this.dispatchCallers.get(normalizeName(func))?.get(key) ?? [];
   }
+  /**
+   * Whether `name` could be invoked through a dynamic CALL/JUMP-FORM target,
+   * i.e. some `TRYCALLFORM PREFIX{…}` whose prefix begins its name. Prefixes
+   * shorter than two characters are ignored to avoid matching everything.
+   */
+  isDynamicallyReachable(name: string): boolean {
+    const key = normalizeName(name);
+    for (const prefix of this.dynamicPrefixes.keys()) {
+      if (prefix.length >= 2 && key.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+  /** Whether any caller of `func` passes a non-literal (unenumerable) argument. */
+  hasOpaqueCaller(func: string): boolean {
+    return (this.opaqueCallers.get(normalizeName(func)) ?? 0) > 0;
+  }
   csvNames(csvBase: string): ReadonlyMap<string, CsvNameDef> | undefined {
     return this.csvFamilies.get(normalizeName(csvBase));
   }
@@ -268,6 +308,18 @@ function pushToMap<T>(map: Map<string, T[]>, key: string, value: T): void {
   const arr = map.get(key);
   if (arr) arr.push(value);
   else map.set(key, [value]);
+}
+
+/** Increment a refcount map entry. */
+function incCount(map: Map<string, number>, key: string): void {
+  map.set(key, (map.get(key) ?? 0) + 1);
+}
+
+/** Decrement a refcount map entry, deleting it at zero. */
+function decCount(map: Map<string, number>, key: string): void {
+  const n = (map.get(key) ?? 0) - 1;
+  if (n > 0) map.set(key, n);
+  else map.delete(key);
 }
 
 /** Push a site into a two-level `outer -> inner -> sites` index. */

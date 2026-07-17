@@ -12,13 +12,15 @@ import { runRenameCsv } from "./rename-csv.js";
 const USAGE = `era_ls — LSP server and static checker for ERB (Emuera)
 
 Usage:
-  era-ls check <gamedir> [--format pretty|short|json] [--min-severity error|warning|info|hint]
+  era-ls check <gamedir> [--format pretty|short|json] [--min-severity error|warning|info|hint] [--unused]
   era-ls rename-csv <gamedir> <renames.csv> [--apply] [--strings] [--format pretty|json]
   era-ls lsp
   era-ls --help
 
 check       Statically check all ERB/ERH files under <gamedir>/ERB.
-            Exits 1 when errors are found, 2 on usage errors.
+            Exits 1 when errors are found, 2 on usage errors. --unused adds
+            opt-in hints for uncalled functions and unreachable dispatch CASEs
+            (suppressed wherever dynamic dispatch defeats the analysis).
 rename-csv  Batch-rename CSV constants from a "type,orig,after" table: the CSV
             row plus every VAR:name subscript use project-wide. Dry run by
             default; --apply writes (encoding-preserving), --strings also
@@ -36,6 +38,7 @@ function runCheck(argv: string[]): void {
   let gameDir: string | undefined;
   let format: "pretty" | "short" | "json" = "pretty";
   let minSeverity: Severity = "hint";
+  let unused = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--format") {
@@ -46,6 +49,8 @@ function runCheck(argv: string[]): void {
       const v = argv[++i];
       if (v !== "error" && v !== "warning" && v !== "info" && v !== "hint") fail(`invalid --min-severity: ${v}`);
       minSeverity = v;
+    } else if (a === "--unused") {
+      unused = true;
     } else if (a.startsWith("-")) {
       fail(`unknown option: ${a}`);
     } else if (gameDir === undefined) {
@@ -86,7 +91,7 @@ function runCheck(argv: string[]): void {
     path: f.path,
     encoding: f.encoding,
     text: f.text,
-    diagnostics: [...f.parsed.diagnostics, ...analyzeFile(f.parsed, index, { path: f.path })],
+    diagnostics: [...f.parsed.diagnostics, ...analyzeFile(f.parsed, index, { path: f.path }, { unused })],
   }));
   const elapsed = performance.now() - started;
 

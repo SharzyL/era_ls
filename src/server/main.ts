@@ -61,6 +61,7 @@ function toLspDiagnostic(d: Diagnostic): LspDiagnostic {
 }
 
 connection.onInitialize((params: InitializeParams) => {
+  workspace.unusedChecks = (params.initializationOptions as { unusedChecks?: boolean } | undefined)?.unusedChecks === true;
   const start = pickRoot(params);
   if (start) workspace.loadFromDisk(findGameRoot(start));
   return {

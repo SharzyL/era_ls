@@ -98,6 +98,20 @@ calls that Emuera's config silently ignores.
 | `ERA202` | error | unknown CSV subscript name for a variable (e.g. `CFLAG:typo`) |
 | `ERA203` | error (hint for `TRY*`) | `GOTO` to a `$label` not defined in the function |
 | `ERA204` | warning | unknown identifier (not a variable, constant, or macro) |
+| `ERA205` | hint (opt-in) | function with no static caller (see below) |
+| `ERA206` | hint (opt-in) | `CASE "key"` of an argument-dispatching `SELECTCASE` that no caller reaches |
+
+**Unused-code hints (`ERA205`/`ERA206`, opt-in)** are off by default — enable
+with `era-ls check … --unused`, or `initializationOptions.unusedChecks: true`
+in the LSP client. Era dispatches heavily through `TRYCALLFORM PREFIX{expr}`
+and variable arguments that static analysis can't follow, so these are
+suppressed wherever the analysis is defeated: a function reachable through a
+dynamic `*FORM` prefix (e.g. `@COM_ABLE7` via `TRYCALLFORM COM_ABLE{n}`) or an
+engine event/system entry point is never flagged, and a dispatcher's CASE keys
+are only checked when it has callers, none pass a non-literal argument, and it
+is not dynamically reachable. On the reference game this cuts the raw candidate
+sets by 94% / 99% (to ~64 uncalled functions and ~40 dead CASEs); residual
+engine naming conventions mean the result is a review aid, hence a hint.
 
 **Syntax (`ERA1xx`)** — 34 checks in two groups:
 

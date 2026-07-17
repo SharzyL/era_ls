@@ -1,11 +1,21 @@
 import type { FuncSym, ParsedFile } from "../core/ast.js";
 import { type Diagnostic, type DiagName, makeDiag, type Range, type Severity } from "../core/diagnostics.js";
 import { normalizeName } from "../core/text.js";
+import { extractCaseDispatch } from "./dispatch.js";
 import type { ProjectIndex } from "./index.js";
 
 export interface AnalyzeContext {
   /** Path/URI of the file being analyzed (identity within the index). */
   path: string;
+}
+
+export interface AnalyzeOptions {
+  /**
+   * Opt-in "unused" lints (off by default): functions with no static caller
+   * and dispatch CASE keys no caller reaches. Both require a fully-indexed
+   * project and are suppressed wherever dynamic dispatch defeats the analysis.
+   */
+  unused?: boolean;
 }
 
 /**
@@ -22,7 +32,12 @@ const BARE_KEYWORDS = new Set(["FORWARD", "BACK"]);
  * cannot be confidently proven unknown, nothing is reported. Severities for
  * TRY-family (tolerant) sites are downgraded to hints.
  */
-export function analyzeFile(parsed: ParsedFile, index: ProjectIndex, ctx: AnalyzeContext): Diagnostic[] {
+export function analyzeFile(
+  parsed: ParsedFile,
+  index: ProjectIndex,
+  ctx: AnalyzeContext,
+  opts: AnalyzeOptions = {},
+): Diagnostic[] {
   const out: Diagnostic[] = [];
   const push = (name: DiagName, range: Range, message: string, severity?: Severity) => {
     const d = makeDiag(name, range, message);
@@ -35,6 +50,10 @@ export function analyzeFile(parsed: ParsedFile, index: ProjectIndex, ctx: Analyz
     checkCsvNames(fn, index, push);
     checkUnknownIdentifiers(fn, index, push);
     checkDuplicate(fn, index, ctx, push);
+    if (opts.unused) {
+      checkUnusedFunction(fn, index, push);
+      checkUnusedDispatchCases(fn, index, push);
+    }
   }
   return out;
 }
@@ -104,6 +123,38 @@ function checkUnknownIdentifiers(fn: FuncSym, index: ProjectIndex, push: Push): 
     if (index.hasFunction(key) || index.isEventName(key) || index.isSystemName(key)) continue;
     if (BARE_KEYWORDS.has(key)) continue;
     push("unknownIdentifier", ref.nameRange, `'${ref.name}' is not a known variable, constant, or macro`);
+  }
+}
+
+/**
+ * A user function no caller reaches. Conservative: engine entry points (event
+ * / system functions) are excluded, as are functions reachable through a
+ * dynamic `*FORM PREFIX{…}` target. Emitted as a hint — even so, engine
+ * naming conventions can produce false positives, so it is opt-in.
+ */
+function checkUnusedFunction(fn: FuncSym, index: ProjectIndex, push: Push): void {
+  const name = fn.name;
+  if (index.isEventName(name) || index.isSystemName(name)) return;
+  if (index.referencesTo(name).length > 0) return;
+  if (index.isDynamicallyReachable(name)) return;
+  push("unusedFunction", fn.nameRange, `function @${name} is never called`, "hint");
+}
+
+/**
+ * A `CASE "key"` of an argument-dispatching SELECTCASE that no caller ever
+ * selects. Only runs when the caller key-set is fully enumerable: the function
+ * has at least one caller, none pass a non-literal argument, and it is not
+ * reachable through dynamic dispatch — otherwise any key could be hit and the
+ * check is suppressed.
+ */
+function checkUnusedDispatchCases(fn: FuncSym, index: ProjectIndex, push: Push): void {
+  const cases = extractCaseDispatch(fn);
+  if (cases.length === 0) return;
+  if (index.referencesTo(fn.name).length === 0) return; // no callers: a function-level concern
+  if (index.hasOpaqueCaller(fn.name) || index.isDynamicallyReachable(fn.name)) return;
+  for (const c of cases) {
+    if (index.dispatchCallerSites(fn.name, c.key).length > 0) continue;
+    push("unusedDispatchCase", c.keyRange, `CASE "${c.key}" in @${fn.name} is never dispatched by any caller`, "hint");
   }
 }
 
