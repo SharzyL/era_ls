@@ -294,11 +294,12 @@ export interface CallRef {
   /** Direct string-literal arguments (for SELECTCASE-dispatch navigation). */
   stringArgs: { value: string; range: Range }[];
   /**
-   * Every argument is a literal (string/number) — so the argument set is
-   * fully enumerable. False when any argument is a variable/expression, which
-   * makes value-based dispatch analysis of the callee unprovable.
+   * Positional indices of arguments that are not literals (a variable,
+   * expression, or unparsable). Used to tell whether the argument a callee
+   * dispatches on is enumerable at this call site — an unrelated variable in
+   * another position does not defeat dispatch analysis of the dispatched one.
    */
-  argsAllLiteral: boolean;
+  nonLiteralArgs: number[];
 }
 
 export interface GotoRef {

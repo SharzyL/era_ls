@@ -33,6 +33,11 @@ export interface CallSite {
   range: Range;
 }
 
+interface OpaqueCall extends CallSite {
+  /** Positional indices of this call's non-literal arguments. */
+  positions: number[];
+}
+
 export interface CsvNameDef {
   index: number;
   file: string;
@@ -54,6 +59,7 @@ interface FileContribution {
   callerKeys: NestedKey[]; // dispatch call-site string args: (function, key)
   dynamicPrefixes: string[]; // static prefixes of dynamic CALL/JUMP-FORM targets
   opaqueCallees: string[]; // callees invoked with a non-literal argument (one per site)
+  dispatchFuncs: string[]; // functions this file registered a dispatch arg index for
 }
 
 
@@ -77,8 +83,12 @@ export class ProjectIndex {
   // Static prefixes of dynamic CALL/JUMP-FORM targets -> refcount (for family
   // reachability: `TRYCALLFORM COM_ABLE{n}` makes every @COM_ABLE* reachable).
   private readonly dynamicPrefixes = new Map<string, number>();
-  // Function (upper) -> call sites passing a non-literal (variable/expr) argument.
-  private readonly opaqueCalls = new Map<string, CallSite[]>();
+  // Function (upper) -> call sites passing a non-literal argument, with the
+  // positions that are non-literal (so a dispatcher's own arg slot is checked,
+  // not every argument).
+  private readonly opaqueCalls = new Map<string, OpaqueCall[]>();
+  // Dispatcher function (upper) -> the argument index its SELECTCASE dispatches on.
+  private readonly dispatchArgIndex = new Map<string, number>();
   private readonly contributions = new Map<string, FileContribution>();
 
   addFile(path: string, _kind: "erb" | "erh", parsed: ParsedFile): void {
@@ -93,6 +103,7 @@ export class ProjectIndex {
       callerKeys: [],
       dynamicPrefixes: [],
       opaqueCallees: [],
+      dispatchFuncs: [],
     };
 
     for (const fn of parsed.functions) {
@@ -119,10 +130,11 @@ export class ProjectIndex {
           pushNested(this.dispatchCallers, ckey, s.value, { file: path, range: s.range });
           contrib.callerKeys.push({ outer: ckey, inner: s.value });
         }
-        // A caller passing a non-literal arg makes the callee's dispatch keys
-        // unenumerable, so unused-CASE analysis of it must be suppressed.
-        if (!call.argsAllLiteral) {
-          pushToMap(this.opaqueCalls, ckey, { file: path, range: call.nameRange });
+        // A caller passing a non-literal arg may make the callee's dispatch key
+        // unenumerable — but only if the non-literal is the dispatched position.
+        // Record which positions are non-literal so that is checked precisely.
+        if (call.nonLiteralArgs.length > 0) {
+          pushToMap(this.opaqueCalls, ckey, { file: path, range: call.nameRange, positions: call.nonLiteralArgs });
           contrib.opaqueCallees.push(ckey);
         }
       }
@@ -150,11 +162,16 @@ export class ProjectIndex {
         }
       }
 
-      // SELECTCASE-on-argument dispatch: each CASE "key" is a jump target.
+      // SELECTCASE-on-argument dispatch: each CASE "key" is a jump target, and
+      // the dispatched argument index gates the opaque-caller check.
       const funcKey = normalizeName(fn.name);
       for (const entry of extractCaseDispatch(fn)) {
         pushNested(this.caseDispatch, funcKey, entry.key, { file: path, range: entry.keyRange });
         contrib.caseKeys.push({ outer: funcKey, inner: entry.key });
+        if (!this.dispatchArgIndex.has(funcKey)) {
+          this.dispatchArgIndex.set(funcKey, entry.argIndex);
+          contrib.dispatchFuncs.push(funcKey);
+        }
       }
     }
     for (const d of parsed.defines) {
@@ -204,6 +221,7 @@ export class ProjectIndex {
       if (kept.length === 0) this.opaqueCalls.delete(key);
       else this.opaqueCalls.set(key, kept);
     }
+    for (const f of contrib.dispatchFuncs) this.dispatchArgIndex.delete(f);
     this.contributions.delete(path);
   }
 
@@ -276,13 +294,22 @@ export class ProjectIndex {
     }
     return false;
   }
-  /** Whether any caller of `func` passes a non-literal (unenumerable) argument. */
+  /**
+   * Whether any caller passes a non-literal value in the argument `func`
+   * dispatches on — so its dispatch key set can't be fully enumerated. A
+   * variable in an unrelated argument position does not count.
+   */
   hasOpaqueCaller(func: string): boolean {
-    return (this.opaqueCalls.get(normalizeName(func))?.length ?? 0) > 0;
+    return this.opaqueDispatchCalls(func).length > 0;
   }
-  /** Call sites of `func` passing a non-literal argument (for diagnostics/UX). */
+  /** Call sites passing a non-literal value in `func`'s dispatched argument. */
   opaqueCallSites(func: string): CallSite[] {
-    return this.opaqueCalls.get(normalizeName(func)) ?? [];
+    return this.opaqueDispatchCalls(func).map((c) => ({ file: c.file, range: c.range }));
+  }
+  private opaqueDispatchCalls(func: string): OpaqueCall[] {
+    const key = normalizeName(func);
+    const p = this.dispatchArgIndex.get(key) ?? 0;
+    return (this.opaqueCalls.get(key) ?? []).filter((c) => c.positions.includes(p));
   }
   csvNames(csvBase: string): ReadonlyMap<string, CsvNameDef> | undefined {
     return this.csvFamilies.get(normalizeName(csvBase));

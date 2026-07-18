@@ -111,7 +111,7 @@ describe("dispatch-key rename (@FUNC)", () => {
     expect(r.status).toBe("ok");
   });
 
-  it("skips (unsafe) when a caller passes a variable argument", () => {
+  it("skips (unsafe) when a caller passes a variable in the dispatched argument", () => {
     const [r] = plan("@COND,昼,daytime", {
       "lib.ERB": dispatcher,
       "a.ERB": erb(["@MAIN", 'CALL COND, "昼"', "CALL COND, LOCAL"]),
@@ -119,6 +119,16 @@ describe("dispatch-key rename (@FUNC)", () => {
     expect(r.status).toBe("unsafe");
     expect(r.useEdits).toHaveLength(0);
     expect(r.warnings[0]).toContain("variable");
+  });
+
+  it("is safe when the variable is in a non-dispatched argument (position-aware)", () => {
+    // COND dispatches on arg 0 (ARGS); the variable MODE is arg 1 (ARG).
+    const [r] = plan("@COND,昼,daytime", {
+      "lib.ERB": dispatcher,
+      "a.ERB": erb(["@MAIN", 'CALL COND, "昼", MODE', 'X = COND("昼", RESULT)']),
+    }, {});
+    expect(r.status).toBe("ok");
+    expect(r.useEdits.length).toBeGreaterThan(0);
   });
 
   it("skips (unsafe) when the dispatcher is dynamically reachable", () => {

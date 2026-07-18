@@ -52,6 +52,16 @@ describe("renameBlock: dispatch keys", () => {
     const b = renameBlock(parsed.get("lib.ERB")!, index, { line: 2, character: 6 });
     expect(b?.kind).toBe("dispatch-safe");
   });
+
+  it("a variable in a NON-dispatched argument does not block (position-aware)", () => {
+    // @COND dispatches on ARGS (param 0); MODE is the ARG (param 1) numeric slot.
+    const { index, parsed } = build([
+      { path: "lib.ERB", text: dispatcher },
+      { path: "a.ERB", text: erb(["@MAIN", 'CALL COND, "昼", MODE', 'X = COND("夜", RESULT)']) },
+    ]);
+    const b = renameBlock(parsed.get("lib.ERB")!, index, { line: 2, character: 6 }); // CASE "昼"
+    expect(b?.kind).toBe("dispatch-safe");
+  });
 });
 
 describe("renameBlock: other symbols", () => {

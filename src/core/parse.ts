@@ -540,7 +540,7 @@ function collectStmtRefs(node: StmtLine, func: FuncSym): void {
           tolerant: cmdName.startsWith("TRY"),
           dynamic: false,
           stringArgs: stringArgsOf(args.args),
-          argsAllLiteral: argsAllLiteral(args.args),
+          nonLiteralArgs: nonLiteralArgIndices(args.args),
         };
         if (GOTO_COMMANDS.test(cmdName)) func.gotos.push(ref);
         else func.calls.push(ref);
@@ -558,7 +558,7 @@ function collectStmtRefs(node: StmtLine, func: FuncSym): void {
           tolerant: cmdName.startsWith("TRY"),
           dynamic: false,
           stringArgs: stringArgsOf(args.args),
-          argsAllLiteral: argsAllLiteral(args.args),
+          nonLiteralArgs: nonLiteralArgIndices(args.args),
         };
         if (GOTO_COMMANDS.test(cmdName)) func.gotos.push(ref);
         else func.calls.push(ref);
@@ -604,9 +604,13 @@ function stringArgsOf(args: (Expr | null)[]): { value: string; range: Range }[] 
   return out;
 }
 
-/** True when every argument is a literal (string/number) — fully enumerable. */
-function argsAllLiteral(args: (Expr | null)[]): boolean {
-  return args.every((a) => a !== null && (a.kind === "str" || a.kind === "num"));
+/** Positional indices of arguments that are not literals (variable/expr/missing). */
+function nonLiteralArgIndices(args: (Expr | null)[]): number[] {
+  const out: number[] = [];
+  args.forEach((a, i) => {
+    if (!a || (a.kind !== "str" && a.kind !== "num")) out.push(i);
+  });
+  return out;
 }
 
 /** If the FORM target is pure literal text (no interpolation), return it. */
@@ -645,7 +649,7 @@ function collectExprRefs(expr: Expr, func: FuncSym): void {
         tolerant: false,
         dynamic: false,
         stringArgs: stringArgsOf(expr.args),
-        argsAllLiteral: argsAllLiteral(expr.args),
+        nonLiteralArgs: nonLiteralArgIndices(expr.args),
       });
       for (const a of expr.args) if (a) collectExprRefs(a, func);
       break;
