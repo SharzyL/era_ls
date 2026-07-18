@@ -25,14 +25,17 @@ export interface Occurrence {
   range: Range;
 }
 
-export type RenameStatus = "ok" | "unknown-type" | "not-found" | "invalid-name";
+export type RenameStatus = "ok" | "unknown-type" | "not-found" | "invalid-name" | "unsafe";
 
 export interface CsvRenameResult {
   spec: RenameSpec;
+  /** `csv` renames a CSV constant; `dispatch` renames a SELECTCASE key. */
+  kind: "csv" | "dispatch";
   family: string | null;
   status: RenameStatus;
   warnings: string[];
   csvEdit: Occurrence | null;
+  /** For `csv`: bare subscript uses. For `dispatch`: the CASE + caller literals. */
   useEdits: Occurrence[];
   stringWarnings: Occurrence[];
 }
@@ -63,6 +66,11 @@ function isIdentName(name: string): boolean {
   return name.length > 0 && [...name].every(isIdentChar);
 }
 
+/** A dispatch key is an arbitrary string; only quotes / newlines break it. */
+function isValidKeyName(name: string): boolean {
+  return name.length > 0 && !name.includes('"') && !/[\r\n]/.test(name);
+}
+
 /** Resolve a `<type>` field (CSV basename or variable name) to a CSV family. */
 function resolveFamily(index: ProjectIndex, type: string): string | null {
   const t = normalizeName(type);
@@ -78,32 +86,81 @@ export function planCsvRenames(
   index: ProjectIndex,
   strings: Map<string, Occurrence[]>,
 ): CsvRenameResult[] {
-  return specs.map((spec): CsvRenameResult => {
-    const empty = { spec, csvEdit: null, useEdits: [], stringWarnings: [], warnings: [] };
-    if (!isIdentName(spec.after)) return { ...empty, family: null, status: "invalid-name" };
-    const family = resolveFamily(index, spec.type);
-    if (!family) return { ...empty, family: null, status: "unknown-type" };
+  return specs.map((spec) =>
+    spec.type.startsWith("@") ? planDispatchRename(spec, index) : planCsvRename(spec, index, strings),
+  );
+}
 
-    const csvDef = index.csvNameDef(family, spec.orig);
-    const uses = index.csvConstantUses(family, spec.orig);
-    if (!csvDef && uses.length === 0) return { ...empty, family, status: "not-found" };
+function planCsvRename(spec: RenameSpec, index: ProjectIndex, strings: Map<string, Occurrence[]>): CsvRenameResult {
+  const empty = { spec, kind: "csv" as const, csvEdit: null, useEdits: [], stringWarnings: [], warnings: [] };
+  if (!isIdentName(spec.after)) return { ...empty, family: null, status: "invalid-name" };
+  const family = resolveFamily(index, spec.type);
+  if (!family) return { ...empty, family: null, status: "unknown-type" };
 
-    const warnings: string[] = [];
-    if (index.csvNameDef(family, spec.after)) {
-      warnings.push(`"${spec.after}" already exists in ${family}.csv (rename would create a duplicate)`);
-    }
-    if (!csvDef) warnings.push(`"${spec.orig}" is used but not defined in ${family}.csv`);
+  const csvDef = index.csvNameDef(family, spec.orig);
+  const uses = index.csvConstantUses(family, spec.orig);
+  if (!csvDef && uses.length === 0) return { ...empty, family, status: "not-found" };
 
+  const warnings: string[] = [];
+  if (index.csvNameDef(family, spec.after)) {
+    warnings.push(`"${spec.after}" already exists in ${family}.csv (rename would create a duplicate)`);
+  }
+  if (!csvDef) warnings.push(`"${spec.orig}" is used but not defined in ${family}.csv`);
+
+  return {
+    spec,
+    kind: "csv",
+    family,
+    status: "ok",
+    warnings,
+    csvEdit: csvDef ? { file: csvDef.file, range: csvDef.range } : null,
+    useEdits: uses.map((u) => ({ file: u.file, range: u.range })),
+    stringWarnings: strings.get(spec.orig) ?? [],
+  };
+}
+
+/**
+ * Rename a SELECTCASE dispatch key (`@FUNC` type): the `CASE "orig"` branch of
+ * `@FUNC` plus every literal `FUNC("orig")` caller. Refused when the dispatcher
+ * has variable or dynamic callers, since a key passed through a variable can't
+ * be found and the rename would silently break runtime dispatch.
+ */
+function planDispatchRename(spec: RenameSpec, index: ProjectIndex): CsvRenameResult {
+  const empty = { spec, kind: "dispatch" as const, csvEdit: null, useEdits: [], stringWarnings: [], warnings: [] };
+  const fn = spec.type.slice(1); // strip leading '@'
+  if (!index.hasFunction(fn)) return { ...empty, family: null, status: "unknown-type" };
+  if (!isValidKeyName(spec.after)) return { ...empty, family: fn, status: "invalid-name" };
+
+  const cases = index.caseTargets(fn, spec.orig);
+  const callers = index.dispatchCallerSites(fn, spec.orig);
+  if (cases.length === 0 && callers.length === 0) return { ...empty, family: fn, status: "not-found" };
+
+  if (index.hasOpaqueCaller(fn) || index.isDynamicallyReachable(fn)) {
+    const why = index.isDynamicallyReachable(fn)
+      ? "is reachable through a dynamic *FORM call"
+      : "has caller(s) passing a variable argument";
     return {
-      spec,
-      family,
-      status: "ok",
-      warnings,
-      csvEdit: csvDef ? { file: csvDef.file, range: csvDef.range } : null,
-      useEdits: uses.map((u) => ({ file: u.file, range: u.range })),
-      stringWarnings: strings.get(spec.orig) ?? [],
+      ...empty,
+      family: fn,
+      status: "unsafe",
+      warnings: [`@${fn} ${why}; a key passed via a variable can't be found — rename skipped to avoid breaking dispatch`],
     };
-  });
+  }
+
+  const warnings: string[] = [];
+  if (cases.length === 0) warnings.push(`no CASE "${spec.orig}" found in @${fn} (renaming caller sites only)`);
+  if (callers.length === 0) warnings.push(`no caller passes "${spec.orig}" to @${fn} (renaming the CASE only)`);
+
+  return {
+    spec,
+    kind: "dispatch",
+    family: fn,
+    status: "ok",
+    warnings,
+    csvEdit: null,
+    useEdits: [...cases, ...callers].map((o) => ({ file: o.file, range: o.range })),
+    stringWarnings: [],
+  };
 }
 
 /** Record every plain string literal whose value is in `wanted`. */
@@ -217,6 +274,10 @@ interface FileEdit extends TextEdit {
 }
 
 function editsFor(r: CsvRenameResult, includeStrings: boolean): FileEdit[] {
+  // Dispatch keys are string literals: every edit replaces a quoted "orig".
+  if (r.kind === "dispatch") {
+    return r.useEdits.map((u) => ({ file: u.file, range: u.range, newText: `"${r.spec.after}"` }));
+  }
   const out: FileEdit[] = [];
   if (r.csvEdit) out.push({ file: r.csvEdit.file, range: r.csvEdit.range, newText: r.spec.after });
   for (const u of r.useEdits) out.push({ file: u.file, range: u.range, newText: r.spec.after });
@@ -256,20 +317,27 @@ function report(results: CsvRenameResult[], malformed: number[], root: string, o
     if (r.status !== "ok") {
       const why =
         r.status === "unknown-type"
-          ? `unknown type "${s.type}" (no matching CSV family)`
+          ? r.kind === "dispatch"
+            ? `unknown function "${s.type}"`
+            : `unknown type "${s.type}" (no matching CSV family)`
           : r.status === "not-found"
-            ? `"${s.orig}" not found in ${r.family ?? s.type}`
-            : `invalid target name "${s.after}"`;
-      process.stdout.write(`${pc.red("✗")} ${s.type},${s.orig},${s.after} — ${why}\n`);
+            ? `"${s.orig}" not found in ${r.kind === "dispatch" ? `@${r.family}` : (r.family ?? s.type)}`
+            : r.status === "unsafe"
+              ? r.warnings[0]
+              : `invalid target name "${s.after}"`;
+      const glyph = r.status === "unsafe" ? pc.yellow("⚠") : pc.red("✗");
+      process.stdout.write(`${glyph} ${s.type},${s.orig},${s.after} — ${why}\n`);
       continue;
     }
     useTotal += r.useEdits.length;
     strTotal += r.stringWarnings.length;
     const files = new Set([...(r.csvEdit ? [r.csvEdit.file] : []), ...r.useEdits.map((u) => u.file)]);
-    process.stdout.write(
-      `${pc.green("✔")} ${pc.bold(`${r.family}:${s.orig}`)} → ${pc.bold(s.after)}  ` +
-        `(${r.csvEdit ? "csv + " : ""}${r.useEdits.length} use(s) in ${files.size} file(s))\n`,
-    );
+    const label = r.kind === "dispatch" ? `@${r.family}:${s.orig}` : `${r.family}:${s.orig}`;
+    const detail =
+      r.kind === "dispatch"
+        ? `${r.useEdits.length} site(s) in ${files.size} file(s)`
+        : `${r.csvEdit ? "csv + " : ""}${r.useEdits.length} use(s) in ${files.size} file(s)`;
+    process.stdout.write(`${pc.green("✔")} ${pc.bold(label)} → ${pc.bold(s.after)}  (${detail})\n`);
     for (const w of r.warnings) process.stdout.write(`    ${pc.yellow("⚠")} ${w}\n`);
     if (r.stringWarnings.length > 0) {
       process.stdout.write(
@@ -292,6 +360,7 @@ function jsonResult(r: CsvRenameResult, root: string) {
     type: r.spec.type,
     orig: r.spec.orig,
     after: r.spec.after,
+    kind: r.kind,
     family: r.family,
     status: r.status,
     warnings: r.warnings,

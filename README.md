@@ -61,6 +61,21 @@ reported as **possible dynamic references** and left alone unless you pass
 `--strings`. Unknown families, missing names, and name collisions are reported;
 exits non-zero if any row failed.
 
+A `@FUNC`-typed row renames a **SELECTCASE dispatch key** instead — the
+`CASE "orig"` branch of `@FUNC` plus every literal `FUNC("orig")` caller
+(precisely, not by coincidental string value):
+
+```csv
+; @dispatcher,original-key,new-key
+@COND,昼,daytime
+```
+
+The new key may be any string (spaces / full-width allowed). Because a key
+passed through a variable or a `TRYCALLFORM FUNC{…}` can't be found statically,
+a dispatch rename is **skipped with a warning** whenever `@FUNC` has any
+variable or dynamic caller — renaming only the visible sites would leave the
+`CASE` no longer matching the old runtime value.
+
 ### Language server (LSP, stdio)
 
 `era-ls lsp` speaks LSP over stdio (works with Neovim's built-in client, VS
@@ -227,6 +242,28 @@ Queries (`highlights`, `folds`, `indents`, `textobjects`) live in
 `tree-sitter-era/queries/`. With Nix, `nix build .#era_ls-grammar` compiles the
 grammar to `result/parser`; symlink it onto the runtimepath as `parser/era.so`
 and the `queries/` into `queries/era/`.
+
+#### nvim-treesitter-context
+
+`nvim-treesitter-context` shows the enclosing headers (function / block / branch)
+sticky at the top as you scroll. It picks context nodes by matching each
+ancestor's **node type** against `patterns` regexes. The grammar names every
+block `*_block`, every branch `*_clause`, and functions `function`, and each of
+those starts on its header line — so three patterns cover everything (the plugin
+dedupes the `if_block`/`if_clause` same-line overlap automatically):
+
+```lua
+require('treesitter-context').setup({
+  patterns = {
+    era = { 'function', 'block', 'clause' },
+  },
+  -- optional: drop the one-line SIF conditional from the context
+  -- exclude_patterns = { era = { 'sif_block' } },
+})
+```
+
+That yields nested context like `@Fn` → `SELECTCASE` → `CASE` → `FOR` → `IF` /
+`ELSEIF` when deep inside a branch. No grammar or query file is needed.
 
 ## Development
 

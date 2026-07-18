@@ -21,11 +21,14 @@ check       Statically check all ERB/ERH files under <gamedir>/ERB.
             Exits 1 when errors are found, 2 on usage errors. --unused adds
             opt-in hints for uncalled functions and unreachable dispatch CASEs
             (suppressed wherever dynamic dispatch defeats the analysis).
-rename-csv  Batch-rename CSV constants from a "type,orig,after" table: the CSV
-            row plus every VAR:name subscript use project-wide. Dry run by
-            default; --apply writes (encoding-preserving), --strings also
-            renames matching string literals. Warns about string-literal
-            occurrences that may be dynamic references.
+rename-csv  Batch-rename from a "type,orig,after" table. A CSV type (family or
+            variable name) renames the CSV row plus every VAR:name subscript use
+            project-wide. A "@FUNC" type renames a SELECTCASE dispatch key: the
+            CASE "orig" branch of @FUNC and every literal FUNC("orig") caller
+            (skipped when @FUNC has variable/dynamic callers, which can't be
+            resolved statically). Dry run by default; --apply writes
+            (encoding-preserving), --strings also renames matching string
+            literals. Warns about occurrences that may be dynamic references.
 lsp         Run as an LSP server on stdio.
 `;
 

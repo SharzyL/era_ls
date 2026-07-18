@@ -90,3 +90,54 @@ describe("planCsvRenames", () => {
     expect(r.warnings.join(" ")).toContain("already exists");
   });
 });
+
+const dispatcher = erb(["@COND(ARGS, ARG)", "SELECTCASE ARGS", 'CASE "昼"', "RETURNF 1", 'CASE "夜"', "RETURNF 2", "ENDSELECT"]);
+
+describe("dispatch-key rename (@FUNC)", () => {
+  it("plans the CASE branch plus every literal caller of that key", () => {
+    const [r] = plan("@COND,昼,daytime", {
+      "lib.ERB": dispatcher,
+      "a.ERB": erb(["@MAIN", 'CALL COND, "昼"', 'X = COND("昼")']),
+    }, {});
+    expect(r.kind).toBe("dispatch");
+    expect(r.status).toBe("ok");
+    expect(r.family).toBe("COND");
+    expect(r.useEdits).toHaveLength(3); // CASE "昼" + two callers
+    expect(r.csvEdit).toBeNull();
+  });
+
+  it("accepts an arbitrary string as the new key (spaces, full-width)", () => {
+    const [r] = plan("@COND,昼,朝 と 昼", { "lib.ERB": dispatcher, "a.ERB": erb(["@MAIN", 'CALL COND, "昼"']) }, {});
+    expect(r.status).toBe("ok");
+  });
+
+  it("skips (unsafe) when a caller passes a variable argument", () => {
+    const [r] = plan("@COND,昼,daytime", {
+      "lib.ERB": dispatcher,
+      "a.ERB": erb(["@MAIN", 'CALL COND, "昼"', "CALL COND, LOCAL"]),
+    }, {});
+    expect(r.status).toBe("unsafe");
+    expect(r.useEdits).toHaveLength(0);
+    expect(r.warnings[0]).toContain("variable");
+  });
+
+  it("skips (unsafe) when the dispatcher is dynamically reachable", () => {
+    const [r] = plan("@COND,昼,daytime", {
+      "lib.ERB": dispatcher,
+      "a.ERB": erb(["@MAIN", 'CALL COND, "昼"', "TRYCALLFORM COND{X}"]),
+    }, {});
+    expect(r.status).toBe("unsafe");
+    expect(r.warnings[0]).toContain("dynamic");
+  });
+
+  it("reports unknown function, missing key, and quote in the new name", () => {
+    const results = plan(
+      ["@NOPE,x,y", "@COND,朝,morning", '@COND,昼,ba"d'].join("\r\n"),
+      { "lib.ERB": dispatcher, "a.ERB": erb(["@MAIN", 'CALL COND, "昼"']) },
+      {},
+    );
+    expect(results[0].status).toBe("unknown-type");
+    expect(results[1].status).toBe("not-found");
+    expect(results[2].status).toBe("invalid-name");
+  });
+});
