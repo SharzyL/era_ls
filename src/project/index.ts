@@ -11,6 +11,8 @@ export interface FuncDef {
   nameRange: Range;
   isEvent: boolean;
   isMethod: boolean;
+  /** Leading `;` comment-block documentation, if any. */
+  doc?: string;
 }
 
 export interface DefineDef {
@@ -101,6 +103,7 @@ export class ProjectIndex {
         nameRange: fn.nameRange,
         isEvent: EVENT_SET.has(key),
         isMethod: fn.attrs.isMethod,
+        doc: fn.doc,
       };
       pushToMap(this.functions, key, def);
       contrib.functions.push(key);

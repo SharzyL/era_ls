@@ -118,6 +118,8 @@ export function parseSource(text: string, options: ParseOptions = {}): ParsedFil
   let current: FuncSym | null = null;
   /** True while only `#` attribute lines have appeared since the last @decl. */
   let attrsOpen = false;
+  /** Contiguous `;` comment lines seen since the last blank/content line. */
+  let pendingDoc: string[] = [];
 
   const ctx: ClassifyContext = {
     sink,
@@ -148,7 +150,19 @@ export function parseSource(text: string, options: ParseOptions = {}): ParsedFil
     const pl = physical[i];
     const trimmed = pl.text.trim();
     i++;
-    if (trimmed.length === 0) continue;
+    if (trimmed.length === 0) {
+      pendingDoc = []; // a blank line breaks the doc-comment block
+      continue;
+    }
+    // A comment-only line joins the pending doc block (comments are otherwise
+    // dropped by the lexer, so capture the text here for function docs).
+    if (!pp.disabled) {
+      const cmt = docCommentText(trimmed);
+      if (cmt !== null) {
+        pendingDoc.push(cmt);
+        continue;
+      }
+    }
 
     // Line concatenation is only active on enabled lines (Emuera skips it
     // inside [SKIPSTART] regions).
@@ -208,6 +222,7 @@ export function parseSource(text: string, options: ParseOptions = {}): ParsedFil
       case "func-decl": {
         finalizeFunction(node.line - 1);
         current = newFuncSym(node, isEventName, isSystemName, sink);
+        current.doc = finalizeDoc(pendingDoc);
         attrsOpen = true;
         break;
       }
@@ -248,6 +263,8 @@ export function parseSource(text: string, options: ParseOptions = {}): ParsedFil
         break;
       }
     }
+    // Any content line other than the `@decl` that consumed it ends a doc block.
+    if (node.kind !== "func-decl") pendingDoc = [];
   }
 
   finalizeFunction(physical.length > 0 ? physical[physical.length - 1].line : 0);
@@ -260,6 +277,27 @@ function firstNonWs(text: string): string {
     if (!isWhitespaceChar(ch)) return ch;
   }
   return "";
+}
+
+/**
+ * The text of a comment-only line (leading `;` stripped), or null if the line
+ * is not a pure comment. `;!;` / `;#;` are whitespace markers, not comments.
+ */
+function docCommentText(trimmed: string): string | null {
+  if (!trimmed.startsWith(";")) return null;
+  if (trimmed.startsWith(";!;") || trimmed.startsWith(";#;")) return null;
+  return trimmed.replace(/^;+/, "").replace(/^ /, "");
+}
+
+/** Decorative separator lines (`;----`, `;≡≡≡`) carry no documentation. */
+const DOC_SEPARATOR = /^[-=*#~_.\s─━—―‐≡＝－＊＃～｜|・<>]+$/;
+
+/** Clean a collected comment block into doc text: drop separators, trim blanks. */
+function finalizeDoc(lines: string[]): string | undefined {
+  const kept = lines.filter((l) => l.trim() === "" || !DOC_SEPARATOR.test(l));
+  while (kept.length && kept[0].trim() === "") kept.shift();
+  while (kept.length && kept[kept.length - 1].trim() === "") kept.pop();
+  return kept.length ? kept.join("\n") : undefined;
 }
 
 function lineRange(pl: PhysicalLine): Range {

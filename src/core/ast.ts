@@ -320,6 +320,8 @@ export interface FuncSym {
   nameRange: Range;
   decl: FuncDeclLine;
   attrs: FuncAttrs;
+  /** Leading `;` comment block directly above the `@decl`, if any (doc text). */
+  doc?: string;
   locals: Map<string, LocalVar>;
   labels: Map<string, LabelLine[]>;
   /** Lines belonging to this function body, in order (excludes decl/attrs). */

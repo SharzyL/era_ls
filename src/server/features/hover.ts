@@ -67,6 +67,11 @@ function md(...parts: (string | null | undefined)[]): string {
   return parts.filter((p) => p != null && p !== "").join("\n\n");
 }
 
+/** Render a function's doc comment as a section, preserving its line breaks. */
+function docSection(doc: string | undefined): string | null {
+  return doc ? doc.split("\n").join("  \n") : null;
+}
+
 function baseName(file: string): string {
   return file.replace(/^.*[\\/]/, "");
 }
@@ -152,7 +157,8 @@ function callMarkdown(name: string, via: string, index: ProjectIndex): string {
       defs.length > 1
         ? `defined in ${defs.length} places (e.g. ${baseName(d.file)})`
         : `defined in ${baseName(d.file)}`;
-    return md(code(`@${d.name}`), `user function${tags ? ` (${tags})` : ""} — ${where}`);
+    const doc = defs.map((x) => x.doc).find(Boolean);
+    return md(code(`@${d.name}`), docSection(doc), `user function${tags ? ` (${tags})` : ""} — ${where}`);
   }
   if (index.isEventName(key) || index.isSystemName(key)) {
     return md(code(`@${name}`), BUILTIN_DOCS[key], "_system function_");
@@ -218,5 +224,5 @@ function userFuncMarkdown(fn: FuncSym): string {
     .filter(Boolean)
     .join(" · ");
   const locals = fn.locals.size ? `${fn.locals.size} local variable(s)` : null;
-  return md(code(sig), tags ? `user function — ${tags}` : "user function", locals);
+  return md(code(sig), docSection(fn.doc), tags ? `user function — ${tags}` : "user function", locals);
 }
