@@ -77,8 +77,8 @@ export class ProjectIndex {
   // Static prefixes of dynamic CALL/JUMP-FORM targets -> refcount (for family
   // reachability: `TRYCALLFORM COM_ABLE{n}` makes every @COM_ABLE* reachable).
   private readonly dynamicPrefixes = new Map<string, number>();
-  // Function (upper) -> count of call sites passing a non-literal argument.
-  private readonly opaqueCallers = new Map<string, number>();
+  // Function (upper) -> call sites passing a non-literal (variable/expr) argument.
+  private readonly opaqueCalls = new Map<string, CallSite[]>();
   private readonly contributions = new Map<string, FileContribution>();
 
   addFile(path: string, _kind: "erb" | "erh", parsed: ParsedFile): void {
@@ -122,7 +122,7 @@ export class ProjectIndex {
         // A caller passing a non-literal arg makes the callee's dispatch keys
         // unenumerable, so unused-CASE analysis of it must be suppressed.
         if (!call.argsAllLiteral) {
-          incCount(this.opaqueCallers, ckey);
+          pushToMap(this.opaqueCalls, ckey, { file: path, range: call.nameRange });
           contrib.opaqueCallees.push(ckey);
         }
       }
@@ -197,7 +197,13 @@ export class ProjectIndex {
     removeNested(this.caseDispatch, contrib.caseKeys, path);
     removeNested(this.dispatchCallers, contrib.callerKeys, path);
     for (const p of contrib.dynamicPrefixes) decCount(this.dynamicPrefixes, p);
-    for (const c of contrib.opaqueCallees) decCount(this.opaqueCallers, c);
+    for (const key of new Set(contrib.opaqueCallees)) {
+      const sites = this.opaqueCalls.get(key);
+      if (!sites) continue;
+      const kept = sites.filter((s) => s.file !== path);
+      if (kept.length === 0) this.opaqueCalls.delete(key);
+      else this.opaqueCalls.set(key, kept);
+    }
     this.contributions.delete(path);
   }
 
@@ -272,7 +278,11 @@ export class ProjectIndex {
   }
   /** Whether any caller of `func` passes a non-literal (unenumerable) argument. */
   hasOpaqueCaller(func: string): boolean {
-    return (this.opaqueCallers.get(normalizeName(func)) ?? 0) > 0;
+    return (this.opaqueCalls.get(normalizeName(func))?.length ?? 0) > 0;
+  }
+  /** Call sites of `func` passing a non-literal argument (for diagnostics/UX). */
+  opaqueCallSites(func: string): CallSite[] {
+    return this.opaqueCalls.get(normalizeName(func)) ?? [];
   }
   csvNames(csvBase: string): ReadonlyMap<string, CsvNameDef> | undefined {
     return this.csvFamilies.get(normalizeName(csvBase));

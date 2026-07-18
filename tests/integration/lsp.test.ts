@@ -72,6 +72,15 @@ class LspClient {
     });
   }
 
+  /** Resolve the whole JSON-RPC message so `error` responses can be inspected. */
+  requestFull(method: string, params: unknown): Promise<any> {
+    const id = this.nextId++;
+    return new Promise((res) => {
+      this.pending.set(id, (msg) => res(msg));
+      this.send({ jsonrpc: "2.0", id, method, params });
+    });
+  }
+
   notify(method: string, params: unknown): void {
     this.send({ jsonrpc: "2.0", method, params });
   }
@@ -182,17 +191,19 @@ describe.skipIf(!existsSync(cli))("era-ls lsp (stdio JSON-RPC)", () => {
     expect(refs.some((r: any) => fileURLToPath(r.uri).endsWith("main.ERB"))).toBe(true);
   });
 
-  it("prepareRename allows a function but not a command keyword", async () => {
-    const onFn = await client.request("textDocument/prepareRename", {
+  it("prepareRename allows a function, explains a blocked command keyword", async () => {
+    const onFn = await client.requestFull("textDocument/prepareRename", {
       textDocument: { uri: mainUri },
       position: { line: 1, character: 8 }, // HELPER
     });
-    expect(onFn).not.toBeNull();
-    const onKeyword = await client.request("textDocument/prepareRename", {
+    expect(onFn.result).toBeTruthy();
+    expect(onFn.error).toBeUndefined();
+    const onKeyword = await client.requestFull("textDocument/prepareRename", {
       textDocument: { uri: mainUri },
       position: { line: 1, character: 2 }, // the CALL keyword
     });
-    expect(onKeyword).toBeNull();
+    expect(onKeyword.error).toBeTruthy();
+    expect(onKeyword.error.message).toContain("builtin");
   });
 
   it("renames a function across files", async () => {
@@ -245,5 +256,31 @@ describe.skipIf(!existsSync(cli))("era-ls lsp (stdio JSON-RPC)", () => {
     });
     expect(refs.length).toBe(1);
     expect(refs[0].range.start.line).toBe(10);
+  });
+
+  it("blocks renaming a dispatch key with a message citing the variable caller", async () => {
+    const uri = pathToFileURL(resolve(gameDir, "ERB/dispatch_unsafe.ERB")).toString();
+    client.notify("textDocument/didOpen", {
+      textDocument: {
+        uri,
+        languageId: "era",
+        version: 1,
+        text:
+          '@KIND(ARGS)\r\n#FUNCTION\r\nSELECTCASE ARGS\r\nCASE "alpha"\r\nRETURNF 1\r\nENDSELECT\r\n\r\n' +
+          '@CALLER\r\nX = KIND("alpha")\r\nY = KIND(Z)\r\n',
+      },
+    });
+    await client.waitFor((m) => m.method === "textDocument/publishDiagnostics" && m.params.uri === uri);
+
+    const resp = await client.requestFull("textDocument/prepareRename", {
+      textDocument: { uri },
+      position: { line: 3, character: 6 }, // inside CASE "alpha"
+    });
+    expect(resp.error).toBeTruthy();
+    expect(resp.error.code).toBe(-32803); // LSPErrorCodes.RequestFailed
+    expect(resp.error.message).toContain("alpha");
+    expect(resp.error.message).toContain("variable");
+    expect(resp.error.message).toContain("KIND(Z)"); // the concrete offending call
+    expect(resp.error.message).toMatch(/dispatch_unsafe\.ERB:10/); // path:line of the caller
   });
 });

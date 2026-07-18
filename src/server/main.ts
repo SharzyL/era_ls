@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { dirname } from "node:path";
 import {
   type CompletionItem,
   createConnection,
@@ -8,8 +9,10 @@ import {
   type Hover,
   type InitializeParams,
   type Location,
+  LSPErrorCodes,
   MarkupKind,
   ProposedFeatures,
+  ResponseError,
   SemanticTokensBuilder,
   type SymbolInformation,
   SymbolKind,
@@ -19,11 +22,13 @@ import {
 import { TextDocument } from "vscode-languageserver-textdocument";
 import type { ParsedFile } from "../core/ast.js";
 import type { Diagnostic, Range, Severity } from "../core/diagnostics.js";
+import { decodeBuffer } from "../core/encoding.js";
+import type { CallSite } from "../project/index.js";
 import { computeCompletions } from "./features/completion.js";
 import { findDefinition } from "./features/definition.js";
 import { findHover } from "./features/hover.js";
 import { findReferences } from "./features/references.js";
-import { computeRename, prepareRename } from "./features/rename.js";
+import { computeRename, prepareRename, type RenameBlock, renameBlock } from "./features/rename.js";
 import {
   computeSemanticTokens,
   TOKEN_MODIFIERS,
@@ -169,7 +174,9 @@ connection.onPrepareRename((params) => {
   const path = uriToPath(params.textDocument.uri);
   const parsed = workspace.parsedOf(path);
   if (!parsed) return null;
-  return prepareRename(parsed, workspace.index, params.position, { path });
+  const r = prepareRename(parsed, workspace.index, params.position, { path });
+  if (r && "kind" in r) throw new ResponseError(LSPErrorCodes.RequestFailed, blockMessage(r));
+  return r;
 });
 
 connection.onRenameRequest((params) => {
@@ -177,7 +184,12 @@ connection.onRenameRequest((params) => {
   const parsed = workspace.parsedOf(path);
   if (!parsed) return null;
   const edits = computeRename(parsed, workspace.index, params.position, { path }, params.newName);
-  if (!edits) return null;
+  if (!edits) {
+    // No edits: explain why (blocked symbol), else it was an invalid new name.
+    const block = renameBlock(parsed, workspace.index, params.position);
+    if (block) throw new ResponseError(LSPErrorCodes.RequestFailed, blockMessage(block));
+    throw new ResponseError(LSPErrorCodes.RequestFailed, `"${params.newName}" is not a valid ERB identifier`);
+  }
   const changes: Record<string, { range: Range; newText: string }[]> = {};
   for (const e of edits) {
     const uri = pathToFileURL(e.file).toString();
@@ -186,6 +198,49 @@ connection.onRenameRequest((params) => {
   }
   return { changes };
 });
+
+/** A human-readable reason a rename is blocked, with concrete call examples. */
+function blockMessage(b: RenameBlock): string {
+  switch (b.kind) {
+    case "builtin":
+      return "Cannot rename a builtin — its name is defined by Emuera, not this project.";
+    case "define":
+      return "Cannot rename a #DEFINE macro here.";
+    case "dispatch-safe":
+      return `Rename this dispatch key with the batch tool:\n  era-ls rename-csv @${b.func},${b.key},<new-name>`;
+    case "dispatch-unsafe": {
+      const shown = b.examples.slice(0, 3).map(renderSite);
+      const rest = b.total - shown.length;
+      const lines = [
+        `Can't rename dispatch key "${b.key}": @${b.func} is called with a variable or dynamic argument, so those`,
+        "callers can't be updated and renaming the CASE would break dispatch.",
+      ];
+      if (shown.length) {
+        lines.push("", ...shown);
+        if (rest > 0) lines.push(`(and ${rest} more call${rest === 1 ? "" : "s"})`);
+      } else if (b.dynamic) {
+        lines.push("", `e.g. a dynamic TRYCALLFORM ${b.func}{…} target`);
+      }
+      return lines.join("\n");
+    }
+  }
+}
+
+/** `<path>:<line> <source>` for a call site (open buffer if any, else disk). */
+function renderSite(site: CallSite): string {
+  const loc = `${workspace.root ? relative(workspace.root, site.file) : site.file}:${site.range.start.line + 1}`;
+  const text = documents.get(pathToFileURL(site.file).toString())?.getText() ?? readDisk(site.file);
+  const line = text?.split(/\r\n|\r|\n/)[site.range.start.line];
+  return line ? `${loc} ${line.trim()}` : loc;
+}
+
+function readDisk(file: string): string | undefined {
+  try {
+    return decodeBuffer(readFileSync(file)).text;
+  } catch {
+    return undefined;
+  }
+}
 
 connection.onHover((params): Hover | null => {
   const parsed = workspace.parsedOf(uriToPath(params.textDocument.uri));

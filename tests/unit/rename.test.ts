@@ -96,11 +96,14 @@ describe("prepareRename", () => {
     expect(prepareRename(parsed.get("a.ERB")!, idx, { line: 3, character: 0 }, p)).not.toBeNull(); // V (local)
   });
 
-  it("allows CSV constants but refuses builtins and unknown identifiers", () => {
+  it("allows CSV constants but blocks builtins (with a reason)", () => {
     const { idx, parsed } = build([{ path: "a.ERB", text: erb(["@F", "X = CFLAG:優先順位"]) }], { CFLAG: "0,優先順位\r\n" });
     const p = { path: "a.ERB" };
-    expect(prepareRename(parsed.get("a.ERB")!, idx, { line: 1, character: 5 }, p)).toBeNull(); // CFLAG (builtin)
-    expect(prepareRename(parsed.get("a.ERB")!, idx, { line: 1, character: 12 }, p)).not.toBeNull(); // CSV constant
+    const cflag = prepareRename(parsed.get("a.ERB")!, idx, { line: 1, character: 5 }, p); // CFLAG (builtin)
+    expect(cflag && "kind" in cflag && cflag.kind).toBe("builtin");
+    const csv = prepareRename(parsed.get("a.ERB")!, idx, { line: 1, character: 12 }, p); // CSV constant
+    expect(csv).not.toBeNull();
+    expect(csv && "kind" in csv).toBe(false); // a plain Range, renameable
   });
 
   it("refuses a subscript that is not a known CSV constant", () => {
