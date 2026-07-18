@@ -283,4 +283,36 @@ describe.skipIf(!existsSync(cli))("era-ls lsp (stdio JSON-RPC)", () => {
     expect(resp.error.message).toContain("KIND(Z)"); // the concrete offending call
     expect(resp.error.message).toMatch(/dispatch_unsafe\.ERB:10/); // path:line of the caller
   });
+
+  it("renames a safe dispatch key in place (CASE + literal callers, quotes kept)", async () => {
+    const uri = pathToFileURL(resolve(gameDir, "ERB/dispatch_safe.ERB")).toString();
+    client.notify("textDocument/didOpen", {
+      textDocument: {
+        uri,
+        languageId: "era",
+        version: 1,
+        text: '@PICK(ARGS)\r\n#FUNCTION\r\nSELECTCASE ARGS\r\nCASE "alpha"\r\nRETURNF 1\r\nENDSELECT\r\n\r\n@PICK_CALLER\r\nX = PICK("alpha")\r\n',
+      },
+    });
+    await client.waitFor((m) => m.method === "textDocument/publishDiagnostics" && m.params.uri === uri);
+
+    // prepareRename offers the key (unquoted) as the placeholder — no error.
+    const pre = await client.requestFull("textDocument/prepareRename", {
+      textDocument: { uri },
+      position: { line: 3, character: 7 }, // inside CASE "alpha"
+    });
+    expect(pre.error).toBeUndefined();
+    expect(pre.result.placeholder).toBe("alpha");
+
+    const edit = await client.request("textDocument/rename", {
+      textDocument: { uri },
+      position: { line: 3, character: 7 },
+      newName: "first",
+    });
+    const edits = edit.changes[uri];
+    expect(edits).toHaveLength(2); // CASE "alpha" + the PICK("alpha") caller
+    expect(edits.every((e: any) => e.newText === "first")).toBe(true); // inner text only, no quotes
+    expect(edits.some((e: any) => e.range.start.line === 3)).toBe(true); // the CASE branch
+    expect(edits.some((e: any) => e.range.start.line === 8)).toBe(true); // the caller
+  });
 });

@@ -17,41 +17,64 @@ export interface RenameEdit {
 export type RenameBlock =
   | { kind: "builtin" }
   | { kind: "define" }
-  | { kind: "dispatch-safe"; func: string; key: string }
   | { kind: "dispatch-unsafe"; func: string; key: string; examples: CallSite[]; total: number; dynamic: boolean };
+
+/** Prepare result: a plain range, a range + placeholder, or a block reason. */
+export type PrepareResult = Range | { range: Range; placeholder: string } | RenameBlock;
 
 /** True if `name` is a legal ERB identifier (no terminator characters). */
 function isValidName(name: string): boolean {
   return name.length > 0 && [...name].every(isIdentChar);
 }
 
+/** A dispatch key may be any string; only quotes / newlines break the literal. */
+function isValidKey(name: string): boolean {
+  return name.length > 0 && !name.includes('"') && !/[\r\n]/.test(name);
+}
+
+/** The span inside a `"..."` literal, excluding the surrounding quotes. */
+function innerRange(r: Range): Range {
+  return {
+    start: { line: r.start.line, character: r.start.character + 1 },
+    end: { line: r.end.line, character: r.end.character - 1 },
+  };
+}
+
 /**
- * The range of the renameable symbol under `pos`. When the cursor is on
- * something we can't rename completely, returns a {@link RenameBlock} so the
- * server can explain why; returns null when there is nothing there at all.
+ * The range of the renameable symbol under `pos`. A safe SELECTCASE dispatch
+ * key is renameable in place (range + placeholder). When the cursor is on
+ * something we can't rename, returns a {@link RenameBlock} to explain why;
+ * returns null when there is nothing there at all.
  */
 export function prepareRename(
   parsed: ParsedFile,
   index: ProjectIndex,
   pos: Position,
   ctx: DefContext,
-): Range | RenameBlock | null {
+): PrepareResult | null {
   const occ = findOccurrences(parsed, index, pos, ctx);
   if (occ) return occ.hitRange;
+  const disp = dispatchKeyUnderCursor(parsed, index, pos);
+  if (disp && !dispatchUnsafe(index, disp)) {
+    return { range: innerRange(disp.range), placeholder: disp.key };
+  }
   return renameBlock(parsed, index, pos);
+}
+
+/** The block reason for an unsafe dispatch key, or null if it is safe to rename. */
+function dispatchUnsafe(index: ProjectIndex, disp: { func: string; key: string }): RenameBlock | null {
+  const examples = index.opaqueCallSites(disp.func, disp.key);
+  const dynamic = index.isDynamicallyReachable(disp.func);
+  if (examples.length > 0 || dynamic) {
+    return { kind: "dispatch-unsafe", func: disp.func, key: disp.key, examples, total: examples.length, dynamic };
+  }
+  return null;
 }
 
 /** Classify why the cursor position can't be renamed, if we can explain it. */
 export function renameBlock(parsed: ParsedFile, index: ProjectIndex, pos: Position): RenameBlock | null {
   const disp = dispatchKeyUnderCursor(parsed, index, pos);
-  if (disp) {
-    const examples = index.opaqueCallSites(disp.func, disp.key);
-    const dynamic = index.isDynamicallyReachable(disp.func);
-    if (examples.length > 0 || dynamic) {
-      return { kind: "dispatch-unsafe", func: disp.func, key: disp.key, examples, total: examples.length, dynamic };
-    }
-    return { kind: "dispatch-safe", func: disp.func, key: disp.key };
-  }
+  if (disp) return dispatchUnsafe(index, disp); // unsafe → block; safe → null (renameable)
   for (const fn of parsed.functions) {
     for (const call of fn.calls) {
       if (!call.dynamic && rangeContains(call.nameRange, pos)) {
@@ -77,18 +100,18 @@ function dispatchKeyUnderCursor(
   parsed: ParsedFile,
   index: ProjectIndex,
   pos: Position,
-): { func: string; key: string } | null {
+): { func: string; key: string; range: Range } | null {
   for (const fn of parsed.functions) {
     for (const call of fn.calls) {
       if (call.dynamic) continue;
       for (const s of call.stringArgs) {
         if (rangeContains(s.range, pos) && index.caseTargets(call.name, s.value).length > 0) {
-          return { func: call.name, key: s.value };
+          return { func: call.name, key: s.value, range: s.range };
         }
       }
     }
     for (const e of extractCaseDispatch(fn)) {
-      if (rangeContains(e.keyRange, pos)) return { func: fn.name, key: e.key };
+      if (rangeContains(e.keyRange, pos)) return { func: fn.name, key: e.key, range: e.keyRange };
     }
   }
   return null;
@@ -96,9 +119,10 @@ function dispatchKeyUnderCursor(
 
 /**
  * Edits to rename the symbol under `pos` to `newName`. Returns null if the
- * cursor is not on a renameable symbol or the new name is not a valid ERB
- * identifier. Functions rename project-wide (declaration + every static call
- * site); `$labels` and locals rename within their function.
+ * cursor is not on a renameable symbol or the new name is invalid. Functions
+ * rename project-wide (declaration + every static call site); `$labels` and
+ * locals rename within their function; a safe SELECTCASE dispatch key renames
+ * its `CASE` branch(es) plus every literal caller passing it.
  *
  * Note: dynamically-constructed calls (`CALLFORM …{expr}…`) cannot be found
  * statically, so renaming a function will not touch them.
@@ -110,17 +134,30 @@ export function computeRename(
   ctx: DefContext,
   newName: string,
 ): RenameEdit[] | null {
-  if (!isValidName(newName)) return null;
   const occ = findOccurrences(parsed, index, pos, ctx);
-  if (!occ) return null;
-
-  const edits: RenameEdit[] = [];
-  const seen = new Set<string>();
-  for (const loc of [...occ.declarations, ...occ.references]) {
-    const key = `${loc.file}:${loc.range.start.line}:${loc.range.start.character}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    edits.push({ file: loc.file, range: loc.range, newText: newName });
+  if (occ) {
+    if (!isValidName(newName)) return null;
+    return dedupe(
+      [...occ.declarations, ...occ.references].map((loc) => ({ file: loc.file, range: loc.range, newText: newName })),
+    );
   }
-  return edits;
+  // A safe dispatch key: rewrite the inner text of each CASE and literal caller.
+  const disp = dispatchKeyUnderCursor(parsed, index, pos);
+  if (disp && !dispatchUnsafe(index, disp)) {
+    if (!isValidKey(newName)) return null;
+    const sites = [...index.caseTargets(disp.func, disp.key), ...index.dispatchCallerSites(disp.func, disp.key)];
+    return dedupe(sites.map((s) => ({ file: s.file, range: innerRange(s.range), newText: newName })));
+  }
+  return null;
+}
+
+/** Drop edits that target the same location twice. */
+function dedupe(edits: RenameEdit[]): RenameEdit[] {
+  const seen = new Set<string>();
+  return edits.filter((e) => {
+    const key = `${e.file}:${e.range.start.line}:${e.range.start.character}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }

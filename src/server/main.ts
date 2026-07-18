@@ -188,7 +188,7 @@ connection.onRenameRequest((params) => {
     // No edits: explain why (blocked symbol), else it was an invalid new name.
     const block = renameBlock(parsed, workspace.index, params.position);
     if (block) throw new ResponseError(LSPErrorCodes.RequestFailed, blockMessage(block));
-    throw new ResponseError(LSPErrorCodes.RequestFailed, `"${params.newName}" is not a valid ERB identifier`);
+    throw new ResponseError(LSPErrorCodes.RequestFailed, `"${params.newName}" is not a valid name here`);
   }
   const changes: Record<string, { range: Range; newText: string }[]> = {};
   for (const e of edits) {
@@ -206,8 +206,6 @@ function blockMessage(b: RenameBlock): string {
       return "Cannot rename a builtin — its name is defined by Emuera, not this project.";
     case "define":
       return "Cannot rename a #DEFINE macro here.";
-    case "dispatch-safe":
-      return `Rename this dispatch key with the batch tool:\n  era-ls rename-csv @${b.func},${b.key},<new-name>`;
     case "dispatch-unsafe": {
       const shown = b.examples.slice(0, 3).map(renderSite);
       const rest = b.total - shown.length;
