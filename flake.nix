@@ -40,7 +40,7 @@
       perSystem = { system, config, pkgs, ... }: {
         packages.default = config.legacyPackages.${name};
         packages.${name} = config.packages.default;
-        packages."${name}-grammar" = config.legacyPackages."${name}-grammar";
+        packages."tree-sitter-era" = config.legacyPackages."tree-sitter-era";
         legacyPackages = pkgs;
 
         _module.args.pkgs = import inputs.nixpkgs {

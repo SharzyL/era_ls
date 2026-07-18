@@ -238,32 +238,21 @@ require('nvim-treesitter.parsers').get_parser_configs().era = {
 -- :TSInstall era
 ```
 
-Queries (`highlights`, `folds`, `indents`, `textobjects`) live in
-`tree-sitter-era/queries/`. With Nix, `nix build .#era_ls-grammar` compiles the
+Queries (`highlights`, `folds`, `indents`, `textobjects`, `context`) live in
+`tree-sitter-era/queries/`. With Nix, `nix build .#tree-sitter-era` compiles the
 grammar to `result/parser`; symlink it onto the runtimepath as `parser/era.so`
 and the `queries/` into `queries/era/`.
 
 #### nvim-treesitter-context
 
-`nvim-treesitter-context` shows the enclosing headers (function / block / branch)
-sticky at the top as you scroll. It picks context nodes by matching each
-ancestor's **node type** against `patterns` regexes. The grammar names every
-block `*_block`, every branch `*_clause`, and functions `function`, and each of
-those starts on its header line — so three patterns cover everything (the plugin
-dedupes the `if_block`/`if_clause` same-line overlap automatically):
-
-```lua
-require('treesitter-context').setup({
-  patterns = {
-    era = { 'function', 'block', 'clause' },
-  },
-  -- optional: drop the one-line SIF conditional from the context
-  -- exclude_patterns = { era = { 'sif_block' } },
-})
-```
-
-That yields nested context like `@Fn` → `SELECTCASE` → `CASE` → `FOR` → `IF` /
-`ELSEIF` when deep inside a branch. No grammar or query file is needed.
+[`nvim-treesitter/nvim-treesitter-context`](https://github.com/nvim-treesitter/nvim-treesitter-context)
+shows the enclosing headers (function / block / branch) sticky at the top as you
+scroll. It reads a `queries/era/context.scm` off the runtimepath; the grammar
+ships one (`tree-sitter-era/queries/context.scm`) that captures every construct
+with `@context`, so its header line becomes context — nested like `@Fn` →
+`SELECTCASE` → `CASE` → `FOR` → `IF` / `ELSEIF` when deep in a branch. It's
+installed by the same step as the other queries (symlink `tree-sitter-era/
+queries/` onto the runtimepath as `queries/era/`); no plugin config is needed.
 
 ## Development
 
