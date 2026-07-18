@@ -294,12 +294,23 @@ export interface CallRef {
   /** Direct string-literal arguments (for SELECTCASE-dispatch navigation). */
   stringArgs: { value: string; range: Range }[];
   /**
-   * Positional indices of arguments that are not literals (a variable,
-   * expression, or unparsable). Used to tell whether the argument a callee
-   * dispatches on is enumerable at this call site — an unrelated variable in
-   * another position does not defeat dispatch analysis of the dispatched one.
+   * Arguments that are not plain literals (a variable, expression, or FORM
+   * string). Used to tell whether the argument a callee dispatches on is
+   * enumerable at this call site — an unrelated variable in another position
+   * does not defeat dispatch analysis of the dispatched one.
    */
-  nonLiteralArgs: number[];
+  nonLiteralArgs: NonLiteralArg[];
+}
+
+export interface NonLiteralArg {
+  /** Positional index of the argument. */
+  index: number;
+  /**
+   * Static leading text of a FORM-string argument (`@"初期%x%"` → `初期`), so a
+   * dynamic key can only match CASE keys with this prefix. `null` for a bare
+   * variable/expression, whose value is unknown (any key could match).
+   */
+  prefix: string | null;
 }
 
 export interface GotoRef {

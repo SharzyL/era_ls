@@ -45,7 +45,7 @@ export function prepareRename(
 export function renameBlock(parsed: ParsedFile, index: ProjectIndex, pos: Position): RenameBlock | null {
   const disp = dispatchKeyUnderCursor(parsed, index, pos);
   if (disp) {
-    const examples = index.opaqueCallSites(disp.func);
+    const examples = index.opaqueCallSites(disp.func, disp.key);
     const dynamic = index.isDynamicallyReachable(disp.func);
     if (examples.length > 0 || dynamic) {
       return { kind: "dispatch-unsafe", func: disp.func, key: disp.key, examples, total: examples.length, dynamic };

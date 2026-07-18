@@ -86,7 +86,7 @@ Code, etc.). Capabilities:
 | **Diagnostics** | Syntax + cross-file, pushed on open/change; all open buffers are revalidated on a change so cross-file resolution stays current. |
 | **Go-to-definition** | `CALL`/`JUMP`/`CALLF` target & expression funcall → the `@function`; `GOTO` → the `$label`; a variable → its function-local `#DIM`/`#DIMS`/`VARI`/`VARS` declaration, else ERH global, else `#DEFINE` (correct per-function scoping and shadowing); a CSV subscript name (e.g. `CFLAG:優先順位`) → the row in the `.csv` file; a **string-literal argument** of a call → the `CASE "arg"` branch of the callee, when it dispatches on that argument with a `SELECTCASE` (e.g. `COND("昼")` → the matching `CASE` in `@COND`), incl. calls inside FORM strings. |
 | **References** | Function call sites project-wide; `$label` and local-variable uses within a function (including uses as subscripts); CSV-constant subscript uses project-wide; a `CASE "key"` of an argument-dispatching `SELECTCASE` → every caller passing that string. |
-| **Rename** | Functions (declaration + every static call site), `$labels`, local variables, and **CSV constants** (the `.csv` row plus every `VAR:name` subscript use across the project, family-scoped). When a rename is blocked, `prepareRename` returns a `ResponseError` **explaining why** instead of a bare refusal — builtins, and SELECTCASE dispatch keys of a dispatcher whose **dispatched argument** is a variable or computed string at some call site (the message cites concrete offending calls, e.g. `…/PRINT_STATE.ERB:2095 COND(@"初期%TALENTNAME:LCOUNT%", ARG)`, plus a remaining-count — a variable in an *unrelated* argument position doesn't count). Dynamically-constructed calls (`CALLFORM …{expr}…`) can't be found statically and are not touched. |
+| **Rename** | Functions (declaration + every static call site), `$labels`, local variables, and **CSV constants** (the `.csv` row plus every `VAR:name` subscript use across the project, family-scoped). When a rename is blocked, `prepareRename` returns a `ResponseError` **explaining why** instead of a bare refusal — builtins, and a SELECTCASE dispatch key that some caller could reach through a non-literal **dispatched argument** (a bare variable could hold any key; a FORM string like `@"初期%…%"` can only reach keys sharing its static prefix, so it blocks only those — renaming a key with no matching caller stays allowed). The message cites the concrete offending calls, e.g. `…/FUNCTION.ERB:1087 SIF COND(ARGS, LCOUNT)`, plus a remaining-count; a variable in an *unrelated* argument position is ignored. Dynamically-constructed calls (`CALLFORM …{expr}…`) can't be found statically and are not touched. |
 | **Hover** | Plain-English behavior (curated docs, and for the PRINT family derived from flags — "prints a formatted string, appends a newline, then waits for a keypress"), builtin method arg-count/return type, builtin variable type/dimensions/CSV source, CSV constant → its index, user-function signature with where it's defined (plus the `;` comment block written above the `@function` as its documentation, shown on both the definition and call sites cross-file), and local `#DIM` details. |
 | **Completion** | Context-aware: commands at line start, functions after `CALL`, a variable's CSV names after `VAR:`, and builtins + user functions + locals in expressions. |
 | **Document symbols** | Functions (with their `$labels` nested) and ERH `#DEFINE` / `#DIM`. |
@@ -122,12 +122,15 @@ in the LSP client. Era dispatches heavily through `TRYCALLFORM PREFIX{expr}`
 and variable arguments that static analysis can't follow, so these are
 suppressed wherever the analysis is defeated: a function reachable through a
 dynamic `*FORM` prefix (e.g. `@COM_ABLE7` via `TRYCALLFORM COM_ABLE{n}`) or an
-engine event/system entry point is never flagged, and a dispatcher's CASE keys
-are only checked when it has callers, none pass a non-literal value **in the
-dispatched argument** (a variable in another argument position is ignored), and
-it is not dynamically reachable. On the reference game this cuts the raw
-candidate sets by ~94% (to ~64 uncalled functions and ~247 dead CASEs); residual
-engine naming conventions mean the result is a review aid, hence a hint.
+engine event/system entry point is never flagged, and a CASE key is flagged
+only when no caller could reach it: no literal caller passes it, and no caller
+passes a value that could produce it **in the dispatched argument** — a bare
+variable (any key) or a FORM string whose static prefix the key shares. A
+variable in another argument position, and a FORM string with a non-matching
+prefix, are both ignored, and the function must not be dynamically reachable. On
+the reference game this cuts the raw candidate sets by ~94% (to ~64 uncalled
+functions and ~247 dead CASEs); residual engine naming conventions mean the
+result is a review aid, hence a hint.
 
 **Syntax (`ERA1xx`)** — 34 checks in two groups:
 

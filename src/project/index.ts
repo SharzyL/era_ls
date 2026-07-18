@@ -1,5 +1,5 @@
 import { COMMAND_MAP, EVENT_SET, METHOD_MAP, SYSTEM_FUNC_SET, VARIABLE_MAP } from "../builtins/index.js";
-import type { ParsedFile } from "../core/ast.js";
+import type { NonLiteralArg, ParsedFile } from "../core/ast.js";
 import type { Range } from "../core/diagnostics.js";
 import { normalizeName } from "../core/text.js";
 import type { NameRow } from "./csv.js";
@@ -34,8 +34,8 @@ export interface CallSite {
 }
 
 interface OpaqueCall extends CallSite {
-  /** Positional indices of this call's non-literal arguments. */
-  positions: number[];
+  /** This call's non-literal arguments (index + static prefix). */
+  args: NonLiteralArg[];
 }
 
 export interface CsvNameDef {
@@ -134,7 +134,7 @@ export class ProjectIndex {
         // unenumerable — but only if the non-literal is the dispatched position.
         // Record which positions are non-literal so that is checked precisely.
         if (call.nonLiteralArgs.length > 0) {
-          pushToMap(this.opaqueCalls, ckey, { file: path, range: call.nameRange, positions: call.nonLiteralArgs });
+          pushToMap(this.opaqueCalls, ckey, { file: path, range: call.nameRange, args: call.nonLiteralArgs });
           contrib.opaqueCallees.push(ckey);
         }
       }
@@ -295,21 +295,28 @@ export class ProjectIndex {
     return false;
   }
   /**
-   * Whether any caller passes a non-literal value in the argument `func`
-   * dispatches on — so its dispatch key set can't be fully enumerated. A
-   * variable in an unrelated argument position does not count.
+   * Whether any caller could dispatch to `key` through a non-literal value in
+   * the argument `func` dispatches on — so renaming that `CASE` is unsafe. A
+   * bare variable (unknown value) could be anything; a FORM string can only
+   * produce keys sharing its static prefix, so it blocks only those.
    */
-  hasOpaqueCaller(func: string): boolean {
-    return this.opaqueDispatchCalls(func).length > 0;
+  hasOpaqueCaller(func: string, key: string): boolean {
+    return this.opaqueDispatchCalls(func, key).length > 0;
   }
-  /** Call sites passing a non-literal value in `func`'s dispatched argument. */
-  opaqueCallSites(func: string): CallSite[] {
-    return this.opaqueDispatchCalls(func).map((c) => ({ file: c.file, range: c.range }));
+  /** Call sites that could dispatch to `key` via a non-literal dispatched arg. */
+  opaqueCallSites(func: string, key: string): CallSite[] {
+    return this.opaqueDispatchCalls(func, key).map((c) => ({ file: c.file, range: c.range }));
   }
-  private opaqueDispatchCalls(func: string): OpaqueCall[] {
-    const key = normalizeName(func);
-    const p = this.dispatchArgIndex.get(key) ?? 0;
-    return (this.opaqueCalls.get(key) ?? []).filter((c) => c.positions.includes(p));
+  private opaqueDispatchCalls(func: string, key: string): OpaqueCall[] {
+    const fkey = normalizeName(func);
+    const p = this.dispatchArgIndex.get(fkey) ?? 0;
+    return (this.opaqueCalls.get(fkey) ?? []).filter((c) => {
+      const a = c.args.find((x) => x.index === p);
+      // Non-literal at the dispatched position, and able to produce `key`:
+      // an unknown value (null prefix) could; a FORM string only if `key`
+      // starts with its static prefix.
+      return a !== undefined && (a.prefix === null || key.startsWith(a.prefix));
+    });
   }
   csvNames(csvBase: string): ReadonlyMap<string, CsvNameDef> | undefined {
     return this.csvFamilies.get(normalizeName(csvBase));

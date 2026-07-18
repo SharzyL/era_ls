@@ -8,6 +8,7 @@ import type {
   FuncDeclLine,
   FuncSym,
   LineNode,
+  NonLiteralArg,
   ParsedFile,
   StmtLine,
 } from "./ast.js";
@@ -604,13 +605,20 @@ function stringArgsOf(args: (Expr | null)[]): { value: string; range: Range }[] 
   return out;
 }
 
-/** Positional indices of arguments that are not literals (variable/expr/missing). */
-function nonLiteralArgIndices(args: (Expr | null)[]): number[] {
-  const out: number[] = [];
+/** Non-literal arguments with their static prefix (for dispatch enumerability). */
+function nonLiteralArgIndices(args: (Expr | null)[]): NonLiteralArg[] {
+  const out: NonLiteralArg[] = [];
   args.forEach((a, i) => {
-    if (!a || (a.kind !== "str" && a.kind !== "num")) out.push(i);
+    if (a && (a.kind === "str" || a.kind === "num")) return; // a plain literal
+    out.push({ index: i, prefix: a?.kind === "form" ? formPrefix(a) : null });
   });
   return out;
+}
+
+/** Exact leading literal text of a FORM string, before the first interpolation. */
+function formPrefix(form: FormExpr): string | null {
+  const first = form.parts[0];
+  return first?.kind === "text" && first.text.length > 0 ? first.text : null;
 }
 
 /** If the FORM target is pure literal text (no interpolation), return it. */

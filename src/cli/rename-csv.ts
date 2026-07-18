@@ -135,15 +135,15 @@ function planDispatchRename(spec: RenameSpec, index: ProjectIndex): CsvRenameRes
   const callers = index.dispatchCallerSites(fn, spec.orig);
   if (cases.length === 0 && callers.length === 0) return { ...empty, family: fn, status: "not-found" };
 
-  if (index.hasOpaqueCaller(fn) || index.isDynamicallyReachable(fn)) {
+  if (index.hasOpaqueCaller(fn, spec.orig) || index.isDynamicallyReachable(fn)) {
     const why = index.isDynamicallyReachable(fn)
       ? "is reachable through a dynamic *FORM call"
-      : "has caller(s) passing a variable argument";
+      : `is called with a variable or matching-prefix dynamic argument for "${spec.orig}"`;
     return {
       ...empty,
       family: fn,
       status: "unsafe",
-      warnings: [`@${fn} ${why}; a key passed via a variable can't be found — rename skipped to avoid breaking dispatch`],
+      warnings: [`@${fn} ${why}; that key can't be found at every call — rename skipped to avoid breaking dispatch`],
     };
   }
 

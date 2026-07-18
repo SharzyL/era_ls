@@ -142,18 +142,19 @@ function checkUnusedFunction(fn: FuncSym, index: ProjectIndex, push: Push): void
 
 /**
  * A `CASE "key"` of an argument-dispatching SELECTCASE that no caller ever
- * selects. Only runs when the caller key-set is fully enumerable: the function
- * has at least one caller, none pass a non-literal argument, and it is not
- * reachable through dynamic dispatch — otherwise any key could be hit and the
- * check is suppressed.
+ * selects. A key is flagged only when it is fully accounted for: the function
+ * has callers, no literal caller passes it, no caller could reach it through a
+ * non-literal dispatched argument (a bare variable, or a FORM string whose
+ * static prefix matches the key), and the function is not dynamically reachable.
  */
 function checkUnusedDispatchCases(fn: FuncSym, index: ProjectIndex, push: Push): void {
   const cases = extractCaseDispatch(fn);
   if (cases.length === 0) return;
   if (index.referencesTo(fn.name).length === 0) return; // no callers: a function-level concern
-  if (index.hasOpaqueCaller(fn.name) || index.isDynamicallyReachable(fn.name)) return;
+  if (index.isDynamicallyReachable(fn.name)) return; // any key could be produced by name
   for (const c of cases) {
-    if (index.dispatchCallerSites(fn.name, c.key).length > 0) continue;
+    if (index.dispatchCallerSites(fn.name, c.key).length > 0) continue; // a literal caller reaches it
+    if (index.hasOpaqueCaller(fn.name, c.key)) continue; // a variable/prefix-matching caller might
     push("unusedDispatchCase", c.keyRange, `CASE "${c.key}" in @${fn.name} is never dispatched by any caller`, "hint");
   }
 }

@@ -62,6 +62,27 @@ describe("renameBlock: dispatch keys", () => {
     const b = renameBlock(parsed.get("lib.ERB")!, index, { line: 2, character: 6 }); // CASE "昼"
     expect(b?.kind).toBe("dispatch-safe");
   });
+
+  it("a FORM-string caller blocks only keys sharing its static prefix", () => {
+    const prefixed = erb(["@COND(ARGS, ARG)", "SELECTCASE ARGS", 'CASE "初期技巧"', "RETURNF 1", 'CASE "嘔吐確率"', "RETURNF 2", "ENDSELECT"]);
+    const { index, parsed } = build([
+      { path: "lib.ERB", text: prefixed },
+      { path: "a.ERB", text: erb(["@MAIN", 'X = COND(@"初期%TYPE%", ARG)']) },
+    ]);
+    // "初期技巧" shares the @"初期%…%" prefix → could be produced → unsafe.
+    expect(renameBlock(parsed.get("lib.ERB")!, index, { line: 2, character: 6 })?.kind).toBe("dispatch-unsafe");
+    // "嘔吐確率" can never be produced by @"初期%…%" → safe.
+    expect(renameBlock(parsed.get("lib.ERB")!, index, { line: 4, character: 6 })?.kind).toBe("dispatch-safe");
+  });
+
+  it("a bare-variable caller blocks every key (value unknown)", () => {
+    const prefixed = erb(["@COND(ARGS, ARG)", "SELECTCASE ARGS", 'CASE "初期技巧"', "RETURNF 1", 'CASE "嘔吐確率"', "RETURNF 2", "ENDSELECT"]);
+    const { index, parsed } = build([
+      { path: "lib.ERB", text: prefixed },
+      { path: "a.ERB", text: erb(["@MAIN", "CALL COND, MODE"]) },
+    ]);
+    expect(renameBlock(parsed.get("lib.ERB")!, index, { line: 4, character: 6 })?.kind).toBe("dispatch-unsafe");
+  });
 });
 
 describe("renameBlock: other symbols", () => {
