@@ -24,7 +24,7 @@ describe("parseRenames", () => {
   });
 });
 
-function plan(renamesText: string, erbFiles: Record<string, string>, csvs: Record<string, string>) {
+function plan(renamesText: string, erbFiles: Record<string, string>, csvs: Record<string, string>, force = false) {
   const index = new ProjectIndex();
   for (const [b, t] of Object.entries(csvs)) index.addCsv(`/g/CSV/${b}.csv`, parseNameCsv(t));
   const parsed = new Map<string, ReturnType<typeof parseSource>>();
@@ -37,7 +37,7 @@ function plan(renamesText: string, erbFiles: Record<string, string>, csvs: Recor
   const wanted = new Set(specs.map((s) => s.orig));
   const strings = new Map<string, Occurrence[]>();
   for (const [path, p] of parsed) collectStringLiterals(p, wanted, path, strings);
-  return planCsvRenames(specs, index, strings);
+  return planCsvRenames(specs, index, strings, force);
 }
 
 describe("planCsvRenames", () => {
@@ -119,6 +119,18 @@ describe("dispatch-key rename (@FUNC)", () => {
     expect(r.status).toBe("unsafe");
     expect(r.useEdits).toHaveLength(0);
     expect(r.warnings[0]).toContain("variable");
+  });
+
+  it("--force renames the findable sites of an unsafe key and warns about the rest", () => {
+    const [r] = plan(
+      "@COND,昼,daytime",
+      { "lib.ERB": dispatcher, "a.ERB": erb(["@MAIN", 'CALL COND, "昼"', "CALL COND, LOCAL"]) },
+      {},
+      true, // --force
+    );
+    expect(r.status).toBe("ok");
+    expect(r.useEdits).toHaveLength(2); // CASE "昼" + the literal CALL COND, "昼"
+    expect(r.warnings.some((w) => w.startsWith("forced:"))).toBe(true);
   });
 
   it("is safe when the variable is in a non-dispatched argument (position-aware)", () => {

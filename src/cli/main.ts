@@ -13,7 +13,7 @@ const USAGE = `era_ls — LSP server and static checker for ERB (Emuera)
 
 Usage:
   era-ls check <gamedir> [--format pretty|short|json] [--min-severity error|warning|info|hint] [--unused]
-  era-ls rename-csv <gamedir> <renames.csv> [--apply] [--strings] [--format pretty|json]
+  era-ls rename-csv <gamedir> <renames.csv> [--apply] [--strings] [--force] [--format pretty|json]
   era-ls lsp
   era-ls --help
 
@@ -26,7 +26,8 @@ rename-csv  Batch-rename from a "type,orig,after" table. A CSV type (family or
             project-wide. A "@FUNC" type renames a SELECTCASE dispatch key: the
             CASE "orig" branch of @FUNC and every literal FUNC("orig") caller
             (skipped when @FUNC has variable/dynamic callers, which can't be
-            resolved statically). Dry run by default; --apply writes
+            resolved statically — pass --force to rename the findable sites
+            anyway and report the rest). Dry run by default; --apply writes
             (encoding-preserving), --strings also renames matching string
             literals. Warns about occurrences that may be dynamic references.
 lsp         Run as an LSP server on stdio.

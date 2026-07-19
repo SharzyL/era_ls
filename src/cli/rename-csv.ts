@@ -85,9 +85,10 @@ export function planCsvRenames(
   specs: RenameSpec[],
   index: ProjectIndex,
   strings: Map<string, Occurrence[]>,
+  force = false,
 ): CsvRenameResult[] {
   return specs.map((spec) =>
-    spec.type.startsWith("@") ? planDispatchRename(spec, index) : planCsvRename(spec, index, strings),
+    spec.type.startsWith("@") ? planDispatchRename(spec, index, force) : planCsvRename(spec, index, strings),
   );
 }
 
@@ -123,9 +124,10 @@ function planCsvRename(spec: RenameSpec, index: ProjectIndex, strings: Map<strin
  * Rename a SELECTCASE dispatch key (`@FUNC` type): the `CASE "orig"` branch of
  * `@FUNC` plus every literal `FUNC("orig")` caller. Refused when the dispatcher
  * has variable or dynamic callers, since a key passed through a variable can't
- * be found and the rename would silently break runtime dispatch.
+ * be found and the rename would silently break runtime dispatch — unless
+ * `force`, which renames the findable sites and warns about the rest.
  */
-function planDispatchRename(spec: RenameSpec, index: ProjectIndex): CsvRenameResult {
+function planDispatchRename(spec: RenameSpec, index: ProjectIndex, force: boolean): CsvRenameResult {
   const empty = { spec, kind: "dispatch" as const, csvEdit: null, useEdits: [], stringWarnings: [], warnings: [] };
   const fn = spec.type.slice(1); // strip leading '@'
   if (!index.hasFunction(fn)) return { ...empty, family: null, status: "unknown-type" };
@@ -135,19 +137,23 @@ function planDispatchRename(spec: RenameSpec, index: ProjectIndex): CsvRenameRes
   const callers = index.dispatchCallerSites(fn, spec.orig);
   if (cases.length === 0 && callers.length === 0) return { ...empty, family: fn, status: "not-found" };
 
-  if (index.hasOpaqueCaller(fn, spec.orig) || index.isDynamicallyReachable(fn)) {
-    const why = index.isDynamicallyReachable(fn)
-      ? "is reachable through a dynamic *FORM call"
-      : `is called with a variable or matching-prefix dynamic argument for "${spec.orig}"`;
+  const opaque = index.opaqueCallSites(fn, spec.orig);
+  const dynamic = index.isDynamicallyReachable(fn);
+  const unsafe = opaque.length > 0 || dynamic;
+  const why = dynamic
+    ? "is reachable through a dynamic *FORM call"
+    : `has ${opaque.length} caller(s) passing a variable argument for "${spec.orig}"`;
+  if (unsafe && !force) {
     return {
       ...empty,
       family: fn,
       status: "unsafe",
-      warnings: [`@${fn} ${why}; that key can't be found at every call — rename skipped to avoid breaking dispatch`],
+      warnings: [`@${fn} ${why}; that key can't be found at every call — skipped (pass --force to rename anyway)`],
     };
   }
 
   const warnings: string[] = [];
+  if (unsafe) warnings.push(`forced: @${fn} ${why}; those call sites were NOT updated and may break dispatch`);
   if (cases.length === 0) warnings.push(`no CASE "${spec.orig}" found in @${fn} (renaming caller sites only)`);
   if (callers.length === 0) warnings.push(`no caller passes "${spec.orig}" to @${fn} (renaming the CASE only)`);
 
@@ -212,17 +218,19 @@ function stmtArgExprs(args: StmtArgs): Expr[] {
 interface Options {
   apply: boolean;
   strings: boolean;
+  force: boolean;
   format: "pretty" | "json";
 }
 
 export function runRenameCsv(argv: string[], fail: (msg: string) => never): void {
   let gameDir: string | undefined;
   let renamesFile: string | undefined;
-  const opts: Options = { apply: false, strings: false, format: "pretty" };
+  const opts: Options = { apply: false, strings: false, force: false, format: "pretty" };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--apply") opts.apply = true;
     else if (a === "--strings") opts.strings = true;
+    else if (a === "--force") opts.force = true;
     else if (a === "--format") {
       const v = argv[++i];
       if (v !== "pretty" && v !== "json") fail(`invalid --format: ${v}`);
@@ -232,7 +240,7 @@ export function runRenameCsv(argv: string[], fail: (msg: string) => never): void
     else if (renamesFile === undefined) renamesFile = a;
     else fail("rename-csv takes <gamedir> <renames.csv>");
   }
-  if (!gameDir || !renamesFile) fail("usage: era-ls rename-csv <gamedir> <renames.csv> [--apply] [--strings]");
+  if (!gameDir || !renamesFile) fail("usage: era-ls rename-csv <gamedir> <renames.csv> [--apply] [--strings] [--force]");
   const root = resolve(gameDir);
   if (!existsSync(root)) fail(`no such directory: ${root}`);
   if (!existsSync(renamesFile)) fail(`no such file: ${renamesFile}`);
@@ -256,7 +264,7 @@ export function runRenameCsv(argv: string[], fail: (msg: string) => never): void
     collectStringLiterals(parsed, wanted, f.path, strings);
   }
 
-  const results = planCsvRenames(specs, index, strings);
+  const results = planCsvRenames(specs, index, strings, opts.force);
   if (opts.format === "json") {
     process.stdout.write(`${JSON.stringify({ results: results.map((r) => jsonResult(r, root)) }, null, 2)}\n`);
   } else {

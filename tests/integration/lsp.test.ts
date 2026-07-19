@@ -41,10 +41,20 @@ class LspClient {
     }
   }
 
+  /** Answers server→client requests (e.g. window/showMessageRequest). */
+  onServerRequest: ((msg: any) => unknown) | null = null;
+
   private dispatch(msg: any): void {
     if (msg.id !== undefined && this.pending.has(msg.id)) {
       this.pending.get(msg.id)?.(msg);
       this.pending.delete(msg.id);
+      return;
+    }
+    if (msg.method && msg.id !== undefined) {
+      // A request from the server; reply so it doesn't block.
+      this.notifications.push(msg);
+      const result = this.onServerRequest ? this.onServerRequest(msg) : null;
+      this.send({ jsonrpc: "2.0", id: msg.id, result });
       return;
     }
     if (msg.method) {
@@ -258,7 +268,7 @@ describe.skipIf(!existsSync(cli))("era-ls lsp (stdio JSON-RPC)", () => {
     expect(refs[0].range.start.line).toBe(10);
   });
 
-  it("blocks renaming a dispatch key with a message citing the variable caller", async () => {
+  it("confirms before force-renaming an unsafe dispatch key (cancel vs rename anyway)", async () => {
     const uri = pathToFileURL(resolve(gameDir, "ERB/dispatch_unsafe.ERB")).toString();
     client.notify("textDocument/didOpen", {
       textDocument: {
@@ -266,22 +276,49 @@ describe.skipIf(!existsSync(cli))("era-ls lsp (stdio JSON-RPC)", () => {
         languageId: "era",
         version: 1,
         text:
-          '@KIND(ARGS)\r\n#FUNCTION\r\nSELECTCASE ARGS\r\nCASE "alpha"\r\nRETURNF 1\r\nENDSELECT\r\n\r\n' +
-          '@CALLER\r\nX = KIND("alpha")\r\nY = KIND(Z)\r\n',
+          '@DKEY(ARGS)\r\n#FUNCTION\r\nSELECTCASE ARGS\r\nCASE "alpha"\r\nRETURNF 1\r\nENDSELECT\r\n\r\n' +
+          '@DKEY_CALLER\r\nX = DKEY("alpha")\r\nY = DKEY(Z)\r\n',
       },
     });
     await client.waitFor((m) => m.method === "textDocument/publishDiagnostics" && m.params.uri === uri);
 
-    const resp = await client.requestFull("textDocument/prepareRename", {
+    // prepareRename allows the key (the confirm happens at rename).
+    const pre = await client.requestFull("textDocument/prepareRename", {
       textDocument: { uri },
       position: { line: 3, character: 6 }, // inside CASE "alpha"
     });
-    expect(resp.error).toBeTruthy();
-    expect(resp.error.code).toBe(-32803); // LSPErrorCodes.RequestFailed
-    expect(resp.error.message).toContain("alpha");
-    expect(resp.error.message).toContain("variable");
-    expect(resp.error.message).toContain("KIND(Z)"); // the concrete offending call
-    expect(resp.error.message).toMatch(/dispatch_unsafe\.ERB:10/); // path:line of the caller
+    expect(pre.error).toBeUndefined();
+    expect(pre.result.placeholder).toBe("alpha");
+
+    // Capture the confirm prompt and answer "Cancel" → no edit.
+    let prompt = "";
+    client.onServerRequest = (m) => {
+      if (m.method === "window/showMessageRequest") {
+        prompt = m.params.message;
+        return null; // dismissed / cancelled
+      }
+      return null;
+    };
+    const cancelled = await client.request("textDocument/rename", {
+      textDocument: { uri },
+      position: { line: 3, character: 6 },
+      newName: "first",
+    });
+    expect(cancelled).toBeNull();
+    expect(prompt).toContain("alpha");
+    expect(prompt).toContain("DKEY(Z)"); // cites the concrete offending call
+    expect(prompt).toContain("Rename anyway?");
+
+    // Now answer "Rename anyway" → the findable sites are renamed.
+    client.onServerRequest = (m) => (m.method === "window/showMessageRequest" ? { title: "Rename anyway" } : null);
+    const forced = await client.request("textDocument/rename", {
+      textDocument: { uri },
+      position: { line: 3, character: 6 },
+      newName: "first",
+    });
+    const edits = forced.changes[uri];
+    expect(edits).toHaveLength(2); // CASE "alpha" + the literal KIND("alpha") caller (not KIND(Z))
+    expect(edits.every((e: any) => e.newText === "first")).toBe(true);
   });
 
   it("renames a safe dispatch key in place (CASE + literal callers, quotes kept)", async () => {

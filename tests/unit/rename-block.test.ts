@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseSource } from "../../src/core/parse.js";
 import { ProjectIndex } from "../../src/project/index.js";
-import { computeRename, prepareRename, renameBlock } from "../../src/server/features/rename.js";
+import { computeRename, dispatchRenameBlock, prepareRename, renameBlock } from "../../src/server/features/rename.js";
 
 const erb = (l: string[]) => l.join("\r\n");
 
@@ -18,14 +18,14 @@ function build(files: { path: string; text: string }[]) {
 
 const dispatcher = erb(["@COND(ARGS, ARG)", "SELECTCASE ARGS", 'CASE "昼"', "RETURNF 1", 'CASE "夜"', "RETURNF 2", "ENDSELECT"]);
 
-describe("renameBlock: dispatch keys", () => {
-  it("blocks a CASE key as unsafe and cites the variable caller(s)", () => {
+describe("dispatchRenameBlock: unsafe detection (drives the force confirm)", () => {
+  it("flags a CASE key as unsafe and cites the variable caller(s)", () => {
     const { index, parsed } = build([
       { path: "lib.ERB", text: dispatcher },
       { path: "a.ERB", text: erb(["@MAIN", 'CALL COND, "昼"', "CALL COND, LOCAL"]) },
     ]);
     // cursor on CASE "昼" (lib line 2)
-    const b = renameBlock(parsed.get("lib.ERB")!, index, { line: 2, character: 6 });
+    const b = dispatchRenameBlock(parsed.get("lib.ERB")!, index, { line: 2, character: 6 });
     expect(b?.kind).toBe("dispatch-unsafe");
     if (b?.kind !== "dispatch-unsafe") throw new Error("wrong kind");
     expect(b.func).toBe("COND");
@@ -34,52 +34,51 @@ describe("renameBlock: dispatch keys", () => {
     expect(b.examples[0].file).toBe("a.ERB");
   });
 
-  it("blocks a caller's key argument the same way", () => {
+  it("flags a caller's key argument the same way", () => {
     const { index, parsed } = build([
       { path: "lib.ERB", text: dispatcher },
       { path: "a.ERB", text: erb(["@MAIN", 'X = COND("昼")', "CALL COND, MODE"]) },
     ]);
     // cursor inside "昼" of COND("昼") on a.ERB line 1
-    const b = renameBlock(parsed.get("a.ERB")!, index, { line: 1, character: 11 });
-    expect(b?.kind).toBe("dispatch-unsafe");
+    expect(dispatchRenameBlock(parsed.get("a.ERB")!, index, { line: 1, character: 11 })?.kind).toBe("dispatch-unsafe");
   });
 
-  it("does not block a fully-static dispatcher (safe → renameable in place)", () => {
+  it("is null for a fully-static dispatcher (safe → renameable without confirm)", () => {
     const { index, parsed } = build([
       { path: "lib.ERB", text: dispatcher },
       { path: "a.ERB", text: erb(["@MAIN", 'CALL COND, "昼"']) },
     ]);
-    expect(renameBlock(parsed.get("lib.ERB")!, index, { line: 2, character: 6 })).toBeNull();
+    expect(dispatchRenameBlock(parsed.get("lib.ERB")!, index, { line: 2, character: 6 })).toBeNull();
   });
 
-  it("a variable in a NON-dispatched argument does not block (position-aware)", () => {
+  it("a variable in a NON-dispatched argument does not make it unsafe (position-aware)", () => {
     // @COND dispatches on ARGS (param 0); MODE is the ARG (param 1) numeric slot.
     const { index, parsed } = build([
       { path: "lib.ERB", text: dispatcher },
       { path: "a.ERB", text: erb(["@MAIN", 'CALL COND, "昼", MODE', 'X = COND("夜", RESULT)']) },
     ]);
-    expect(renameBlock(parsed.get("lib.ERB")!, index, { line: 2, character: 6 })).toBeNull(); // CASE "昼"
+    expect(dispatchRenameBlock(parsed.get("lib.ERB")!, index, { line: 2, character: 6 })).toBeNull(); // CASE "昼"
   });
 
-  it("a FORM-string caller blocks only keys sharing its static prefix", () => {
+  it("a FORM-string caller makes only keys sharing its static prefix unsafe", () => {
     const prefixed = erb(["@COND(ARGS, ARG)", "SELECTCASE ARGS", 'CASE "初期技巧"', "RETURNF 1", 'CASE "嘔吐確率"', "RETURNF 2", "ENDSELECT"]);
     const { index, parsed } = build([
       { path: "lib.ERB", text: prefixed },
       { path: "a.ERB", text: erb(["@MAIN", 'X = COND(@"初期%TYPE%", ARG)']) },
     ]);
     // "初期技巧" shares the @"初期%…%" prefix → could be produced → unsafe.
-    expect(renameBlock(parsed.get("lib.ERB")!, index, { line: 2, character: 6 })?.kind).toBe("dispatch-unsafe");
-    // "嘔吐確率" can never be produced by @"初期%…%" → safe → renameable.
-    expect(renameBlock(parsed.get("lib.ERB")!, index, { line: 4, character: 6 })).toBeNull();
+    expect(dispatchRenameBlock(parsed.get("lib.ERB")!, index, { line: 2, character: 6 })?.kind).toBe("dispatch-unsafe");
+    // "嘔吐確率" can never be produced by @"初期%…%" → safe.
+    expect(dispatchRenameBlock(parsed.get("lib.ERB")!, index, { line: 4, character: 6 })).toBeNull();
   });
 
-  it("a bare-variable caller blocks every key (value unknown)", () => {
+  it("a bare-variable caller makes every key unsafe (value unknown)", () => {
     const prefixed = erb(["@COND(ARGS, ARG)", "SELECTCASE ARGS", 'CASE "初期技巧"', "RETURNF 1", 'CASE "嘔吐確率"', "RETURNF 2", "ENDSELECT"]);
     const { index, parsed } = build([
       { path: "lib.ERB", text: prefixed },
       { path: "a.ERB", text: erb(["@MAIN", "CALL COND, MODE"]) },
     ]);
-    expect(renameBlock(parsed.get("lib.ERB")!, index, { line: 4, character: 6 })?.kind).toBe("dispatch-unsafe");
+    expect(dispatchRenameBlock(parsed.get("lib.ERB")!, index, { line: 4, character: 6 })?.kind).toBe("dispatch-unsafe");
   });
 });
 
@@ -108,13 +107,13 @@ describe("prepareRename", () => {
     expect(r && "kind" in r).toBe(false); // a Range, not a block
   });
 
-  it("returns a block for an unsafe dispatch key", () => {
+  it("offers a placeholder even for an unsafe dispatch key (confirm is at rename)", () => {
     const { index, parsed } = build([
       { path: "lib.ERB", text: dispatcher },
-      { path: "a.ERB", text: erb(["@MAIN", "CALL COND, LOCAL"]) },
+      { path: "a.ERB", text: erb(["@MAIN", 'CALL COND, "昼"', "CALL COND, LOCAL"]) },
     ]);
     const r = prepareRename(parsed.get("lib.ERB")!, index, { line: 2, character: 6 }, { path: "lib.ERB" });
-    expect(r && "kind" in r && r.kind).toBe("dispatch-unsafe");
+    expect(r && "placeholder" in r && r.placeholder).toBe("昼"); // allowed, not blocked
   });
 
   it("offers a placeholder (the key, unquoted) for a safe dispatch key", () => {
@@ -143,17 +142,17 @@ describe("computeRename: dispatch keys", () => {
     expect(lib.range.start.character).toBe(6); // inside the quotes of CASE "昼"
   });
 
-  it("refuses an unsafe dispatch key, and a new key containing a quote", () => {
+  it("still produces edits for an unsafe key (the server confirms), but not for a quoted name", () => {
     const { index, parsed } = build([
       { path: "lib.ERB", text: dispatcher },
       { path: "a.ERB", text: erb(["@MAIN", 'CALL COND, "昼"', "CALL COND, LOCAL"]) },
     ]);
-    // unsafe dispatcher (LOCAL variable caller)
-    expect(computeRename(parsed.get("lib.ERB")!, index, { line: 2, character: 6 }, { path: "lib.ERB" }, "x")).toBeNull();
-    const safe = build([
-      { path: "lib.ERB", text: dispatcher },
-      { path: "a.ERB", text: erb(["@MAIN", 'CALL COND, "昼"']) },
-    ]);
-    expect(computeRename(safe.parsed.get("lib.ERB")!, safe.index, { line: 2, character: 6 }, { path: "lib.ERB" }, 'ba"d')).toBeNull();
+    // unsafe dispatcher (LOCAL variable caller): computeRename returns the findable
+    // edits; forcing is gated by the server's confirm dialog, not here.
+    const forced = computeRename(parsed.get("lib.ERB")!, index, { line: 2, character: 6 }, { path: "lib.ERB" }, "x");
+    expect(forced).not.toBeNull();
+    expect(forced!.length).toBe(2); // CASE "昼" + the literal CALL COND, "昼" (not the LOCAL one)
+    // a new key containing a quote is rejected outright
+    expect(computeRename(parsed.get("lib.ERB")!, index, { line: 2, character: 6 }, { path: "lib.ERB" }, 'ba"d')).toBeNull();
   });
 });

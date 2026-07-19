@@ -28,7 +28,7 @@ import { computeCompletions } from "./features/completion.js";
 import { findDefinition } from "./features/definition.js";
 import { findHover } from "./features/hover.js";
 import { findReferences } from "./features/references.js";
-import { computeRename, prepareRename, type RenameBlock, renameBlock } from "./features/rename.js";
+import { computeRename, dispatchRenameBlock, prepareRename, type RenameBlock, renameBlock } from "./features/rename.js";
 import {
   computeSemanticTokens,
   TOKEN_MODIFIERS,
@@ -179,7 +179,7 @@ connection.onPrepareRename((params) => {
   return r;
 });
 
-connection.onRenameRequest((params) => {
+connection.onRenameRequest(async (params) => {
   const path = uriToPath(params.textDocument.uri);
   const parsed = workspace.parsedOf(path);
   if (!parsed) return null;
@@ -190,6 +190,20 @@ connection.onRenameRequest((params) => {
     if (block) throw new ResponseError(LSPErrorCodes.RequestFailed, blockMessage(block));
     throw new ResponseError(LSPErrorCodes.RequestFailed, `"${params.newName}" is not a valid name here`);
   }
+  // An unsafe dispatch key: confirm before forcing. Dynamic/variable callers
+  // can't be updated, so a forced rename only touches the findable sites.
+  const unsafe = dispatchRenameBlock(parsed, workspace.index, params.position);
+  if (unsafe && unsafe.kind === "dispatch-unsafe") {
+    const choice = await connection.window.showWarningMessage(
+      forceConfirmMessage(unsafe),
+      { title: "Rename anyway" },
+      { title: "Cancel" },
+    );
+    if (choice?.title !== "Rename anyway") return null; // cancelled / dismissed → no change
+    void connection.window.showWarningMessage(
+      `Renamed "${unsafe.key}" at ${edits.length} site(s); ${unsafe.total} dynamic/variable caller(s) were left unchanged and may need manual fixing.`,
+    );
+  }
   const changes: Record<string, { range: Range; newText: string }[]> = {};
   for (const e of edits) {
     const uri = pathToFileURL(e.file).toString();
@@ -198,6 +212,13 @@ connection.onRenameRequest((params) => {
   }
   return { changes };
 });
+
+/** A concise confirm prompt for forcing a rename past unsafe dispatch callers. */
+function forceConfirmMessage(b: Extract<RenameBlock, { kind: "dispatch-unsafe" }>): string {
+  const eg = b.examples[0] ? ` (e.g. ${renderSite(b.examples[0])})` : b.dynamic ? ` (e.g. TRYCALLFORM ${b.func}{…})` : "";
+  const n = b.total > 0 ? `${b.total} caller(s)` : "some callers";
+  return `Renaming "${b.key}": ${n} pass a variable or dynamic argument${eg} and can't be updated — dispatch may break at runtime. Rename anyway?`;
+}
 
 /** A human-readable reason a rename is blocked, with concrete call examples. */
 function blockMessage(b: RenameBlock): string {

@@ -41,10 +41,10 @@ function innerRange(r: Range): Range {
 }
 
 /**
- * The range of the renameable symbol under `pos`. A safe SELECTCASE dispatch
- * key is renameable in place (range + placeholder). When the cursor is on
- * something we can't rename, returns a {@link RenameBlock} to explain why;
- * returns null when there is nothing there at all.
+ * The range of the renameable symbol under `pos`. A SELECTCASE dispatch key is
+ * always offered for rename (range + placeholder); if it is unsafe the rename
+ * request confirms before applying. When the cursor is on something we can't
+ * rename, returns a {@link RenameBlock} to explain why; null if nothing is there.
  */
 export function prepareRename(
   parsed: ParsedFile,
@@ -55,9 +55,7 @@ export function prepareRename(
   const occ = findOccurrences(parsed, index, pos, ctx);
   if (occ) return occ.hitRange;
   const disp = dispatchKeyUnderCursor(parsed, index, pos);
-  if (disp && !dispatchUnsafe(index, disp)) {
-    return { range: innerRange(disp.range), placeholder: disp.key };
-  }
+  if (disp) return { range: innerRange(disp.range), placeholder: disp.key };
   return renameBlock(parsed, index, pos);
 }
 
@@ -71,10 +69,17 @@ function dispatchUnsafe(index: ProjectIndex, disp: { func: string; key: string }
   return null;
 }
 
-/** Classify why the cursor position can't be renamed, if we can explain it. */
-export function renameBlock(parsed: ParsedFile, index: ProjectIndex, pos: Position): RenameBlock | null {
+/**
+ * If the cursor is on an *unsafe* dispatch key, the block describing why —
+ * used to confirm a forced rename. Null for a safe key or a non-dispatch site.
+ */
+export function dispatchRenameBlock(parsed: ParsedFile, index: ProjectIndex, pos: Position): RenameBlock | null {
   const disp = dispatchKeyUnderCursor(parsed, index, pos);
-  if (disp) return dispatchUnsafe(index, disp); // unsafe → block; safe → null (renameable)
+  return disp ? dispatchUnsafe(index, disp) : null;
+}
+
+/** Classify why a non-dispatch cursor position can't be renamed, if explainable. */
+export function renameBlock(parsed: ParsedFile, index: ProjectIndex, pos: Position): RenameBlock | null {
   for (const fn of parsed.functions) {
     for (const call of fn.calls) {
       if (!call.dynamic && rangeContains(call.nameRange, pos)) {
@@ -141,9 +146,11 @@ export function computeRename(
       [...occ.declarations, ...occ.references].map((loc) => ({ file: loc.file, range: loc.range, newText: newName })),
     );
   }
-  // A safe dispatch key: rewrite the inner text of each CASE and literal caller.
+  // A dispatch key: rewrite the inner text of each CASE and literal caller.
+  // Edits cover only the statically findable sites; when the key is unsafe the
+  // server confirms first (a forced rename leaves dynamic callers untouched).
   const disp = dispatchKeyUnderCursor(parsed, index, pos);
-  if (disp && !dispatchUnsafe(index, disp)) {
+  if (disp) {
     if (!isValidKey(newName)) return null;
     const sites = [...index.caseTargets(disp.func, disp.key), ...index.dispatchCallerSites(disp.func, disp.key)];
     return dedupe(sites.map((s) => ({ file: s.file, range: innerRange(s.range), newText: newName })));
