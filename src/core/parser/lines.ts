@@ -184,21 +184,29 @@ function parseAssignLine(sc: Scanner, ctx: ClassifyContext, base: Base): LineNod
   }
 
   let rhs: Expr | null = null;
+  let rest: Expr[] | undefined;
   if (op === "=") {
     const type = resolveTargetType(target.name, ctx);
     if (type === "str") {
       sc.skipHalfSpace();
       rhs = parseFormString(sc, sink, "eol");
     } else if (type === "int") {
-      rhs = parseRhsExpr(sc, ctx, base);
+      const list = parseRhsList(sc, ctx, base);
+      rhs = list[0] ?? null;
+      if (list.length > 1) rest = list.slice(1);
     } else {
-      // Unknown type: try as expression; fall back to FORM text silently.
+      // Unknown type: try as expression; fall back to FORM text silently. A
+      // clean first term followed by a comma is a numeric array-range
+      // assignment (`VAR:i = a, b, c`), not a FORM string.
       const save = sc.pos;
       const probe = new DiagnosticSink();
       const expr = parseExpression(sc, probe, true);
       sc.skipWs();
-      if (probe.items.length === 0 && sc.eos && expr.kind !== "error") {
-        rhs = expr;
+      if (probe.items.length === 0 && expr.kind !== "error" && (sc.eos || sc.cur === ",")) {
+        sc.pos = save;
+        const list = parseRhsList(sc, ctx, base);
+        rhs = list[0] ?? null;
+        if (list.length > 1) rest = list.slice(1);
       } else {
         sc.pos = save;
         sc.skipHalfSpace();
@@ -210,30 +218,38 @@ function parseAssignLine(sc: Scanner, ctx: ClassifyContext, base: Base): LineNod
   } else {
     rhs = parseRhsExpr(sc, ctx, base);
   }
-  return { kind: "assign", target, op, opRange, rhs, ...base };
+  return { kind: "assign", target, op, opRange, rhs, rest, ...base };
 }
 
-function parseRhsExpr(sc: Scanner, ctx: ClassifyContext, base: Base): Expr | null {
+/**
+ * Parse the RHS of a numeric assignment as a comma list (array range assignment:
+ * `A:0 = 1, 2, 3`), tolerating a trailing comma. Returns every value in order
+ * (empty on a missing RHS); the caller treats [0] as `rhs` and the rest as
+ * `AssignLine.rest`.
+ */
+function parseRhsList(sc: Scanner, ctx: ClassifyContext, base: Base): Expr[] {
   sc.skipWs();
   if (sc.eos) {
     ctx.sink.add("invalidAssignment", base.ll.fullRange(), "assignment without a right-hand side");
-    return null;
+    return [];
   }
-  // Emuera allows a comma list on the RHS (array range assignment:
-  // `A:0 = 1, 2, 3`), including a tolerated trailing comma.
-  const expr = parseExpression(sc, ctx.sink);
+  const list: Expr[] = [parseExpression(sc, ctx.sink)];
   sc.skipWs();
   while (sc.cur === ",") {
     sc.jump(1);
     sc.skipWs();
     if (sc.eos) break;
-    parseExpression(sc, ctx.sink);
+    list.push(parseExpression(sc, ctx.sink));
     sc.skipWs();
   }
   if (!sc.eos) {
     ctx.sink.add("expressionSyntax", base.ll.range(sc.pos, base.ll.text.length), "unexpected trailing characters");
   }
-  return expr;
+  return list;
+}
+
+function parseRhsExpr(sc: Scanner, ctx: ClassifyContext, base: Base): Expr | null {
+  return parseRhsList(sc, ctx, base)[0] ?? null;
 }
 
 function resolveTargetType(name: string, ctx: ClassifyContext): "int" | "str" | undefined {

@@ -247,6 +247,12 @@ export interface AssignLine extends LineBase {
   opRange: Range;
   /** null for `++` / `--` postfix or malformed RHS. */
   rhs: Expr | null;
+  /**
+   * Extra values of an array-range assignment (`VAR:i = a, b, c`): the 2nd..Nth
+   * comma-separated RHS terms (`rhs` is the 1st). Present only when the RHS is a
+   * numeric comma list; absent for a single value or a FORM-string assignment.
+   */
+  rest?: Expr[];
 }
 
 /** ++VAR / --VAR */
